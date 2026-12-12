@@ -38,9 +38,11 @@ pi -e .
 
 ## How it works
 
-The extension patches Pi's transcript rendering for built-in, extension, and MCP tools, only for the interactive TUI session; in-process sessions such as workflow subagents are left untouched. It rebuilds the displayed transcript from the full branch rather than the compacted model context. Custom messages use their `customType` as the colored name, including after session reload. The inspector draws the transcript's own hidden components, so extension renderers apply there too. In fullscreen mode, clicking the compact transcript doesn't expand hidden items or thinking.
+The extension puts a compact view in the active TUI's chat slot. Pi keeps updating the original components for built-in, extension, and MCP tools. The inspector draws those same components, so custom renderers and streaming updates still work. Other containers and in-process sessions are untouched. In fullscreen mode, clicks on compact rows don't reach hidden items.
 
-Tested with Pi 1.10.0. The extension reuses unchanged groups of names and rendered lines on long transcripts. It relies on Pi's private component state, so Pi updates may break it.
+The view uses the full branch rather than the compacted model context, labels custom messages with their `customType`, and reuses unchanged rows and lines. The editor's tool and thinking actions open the inspector without changing settings.
+
+Tested with Pi 1.10.0. Pi doesn't expose the chat through its extension API. The extension briefly intercepts the hidden-thinking label call to find the active UI, then restores the prototype immediately. It still depends on private chat layout, component fields, and five methods on that UI instance (history, message display, and three billing notices). Pi updates may break those integrations.
 
 This only changes what you see. Tool results and custom-message content sent to the model are unchanged.
 

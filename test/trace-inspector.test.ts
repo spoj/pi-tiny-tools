@@ -1,17 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  AssistantMessageComponent,
   initTheme,
-  InteractiveMode,
-  ToolExecutionComponent,
   UserMessageComponent,
-  type ExtensionAPI,
-  type ExtensionContext,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Container, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
-import tinyTools from "../src/index.ts";
+import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import { createTui } from "./tui.ts";
 import { TraceInspector, type TraceItem } from "../src/trace-inspector.ts";
 
 initTheme();
@@ -164,16 +159,15 @@ test("inspector follows new items and tails growing output", () => {
 test("inspector renders thinking in Pi's thinking style and updates it live", () => {
   const colors: string[] = [];
   const thinkingTheme = { fg: (color: string, text: string) => { colors.push(color); return text; } } as unknown as Theme;
-  const message = { content: [{ type: "thinking", thinking: "first idea" }] };
-  const reply = { lastMessage: message, render: () => ["the answer"], invalidate() {} };
-  const inspector = new TraceInspector(() => [{ component: reply, row: { name: "think", color: "thinkingText" } }], thinkingTheme, fakeTui(6), () => {});
+  const item: TraceItem = { ...tool("think", ["the answer"]), thinking: [{ type: "thinking", thinking: "first idea" }] };
+  const inspector = new TraceInspector(() => [item], thinkingTheme, fakeTui(6), () => {});
 
   let text = inspector.render(40).join("\n");
   assert.match(text, /first idea/);
   assert.doesNotMatch(text, /the answer/);
   assert.ok(colors.includes("thinkingText"));
 
-  message.content.push({ type: "thinking", thinking: "second idea" });
+  item.thinking!.push({ type: "thinking", thinking: "second idea" });
   text = inspector.render(40).join("\n");
   assert.match(text, /first idea/);
   assert.match(text, /second idea/);
@@ -187,68 +181,64 @@ test("inspector closes on Escape, Ctrl+C, and Alt+T", () => {
   }
 });
 
-test("/trace steps from the system prompt through the rendered transcript, including your messages and replies", async () => {
-  const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
-  let shutdown!: () => void;
-  tinyTools({
-    on(name: string, handler: (event?: unknown, ctx?: unknown) => void) {
-      if (name === "session_start") handler({}, { mode: "tui", ui: { setHiddenThinkingLabel() {} } });
-      if (name === "session_shutdown") shutdown = handler;
-    },
-    registerCommand(name: string, options: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) {
-      commands.set(name, options.handler);
-    },
-    registerShortcut() {},
-  } as unknown as ExtensionAPI);
-
-  let inspector: Component | undefined;
-  const ctx = {
-    mode: "tui",
-    getSystemPrompt: () => "You are a test agent.",
-    ui: {
-      async custom(factory: (tui: TUI, theme: Theme, keybindings: unknown, done: () => void) => Component) {
-        inspector = factory(fakeTui(6), theme, undefined, () => {});
-      },
-    },
-  } as unknown as ExtensionContext;
-
-  await commands.get("trace")!("", ctx);
-  assert.match(inspector!.render(60).join("\n"), /^─ trace 1\/1 · system prompt ─[\s\S]*You are a test agent\./);
-
-  const chatContainer = new Container();
-  const interactive = InteractiveMode.prototype as unknown as {
-    renderSessionEntries(this: unknown, entries: unknown[]): void;
-    addMessageToChat(this: unknown, message: unknown): void;
-    getUserMessageText(message: unknown): string;
+test("Pi dispatches default and remapped toggles to the inspector without modifying settings", async (t) => {
+  const { load, editor, bindings, overlays, settingsManager, mode } = createTui();
+  const before = structuredClone(settingsManager.getSettings());
+  const { shutdown, shortcut } = load();
+  t.after(shutdown);
+  const toggle = (key: string) => {
+    editor.handleInput(key);
+    assert.equal(overlays.length, 1);
+    overlays[0]!.handleInput!(key);
+    assert.equal(overlays.length, 0);
   };
-  interactive.renderSessionEntries.call({ chatContainer, sessionManager: { getBranch: () => [] }, renderSessionItems() {} }, []);
-  const at = (minute: number) => new Date().setHours(9, minute, 0, 0);
-  interactive.addMessageToChat.call({
-    chatContainer,
-    getUserMessageText: interactive.getUserMessageText,
-    getMarkdownThemeWithSettings: () => undefined,
-    getMarkdownTransformers: () => [],
-    outputPad: 1,
-  }, { role: "user", content: "fix the bug", timestamp: at(5) });
-  chatContainer.addChild(new AssistantMessageComponent({
-    content: [{ type: "thinking", thinking: "plan the fix" }, { type: "toolCall" }],
-    stopReason: "toolUse",
-    model: "claude-test",
-    timestamp: at(6),
-  } as never, true, undefined, ""));
-  chatContainer.addChild(Object.assign(Object.create(ToolExecutionComponent.prototype), {
-    toolName: "bash",
-    render: () => ["ran the tests"],
-    setExpanded() {},
-  }));
-  chatContainer.addChild(new AssistantMessageComponent({
-    content: [{ type: "thinking", thinking: "check it" }, { type: "text", text: "Fixed." }],
-    stopReason: "stop",
-    model: "claude-test",
-    timestamp: at(8),
-  } as never, true, undefined, ""));
+  toggle("\x0f"); // Ctrl+O
+  toggle("\x14"); // Ctrl+T
+  await shortcut();
+  overlays[0]!.handleInput!("\x1bt");
+  assert.equal(overlays.length, 0);
+  bindings.setUserBindings({ "app.tools.expand": "ctrl+r", "app.thinking.toggle": "ctrl+y" });
+  editor.handleInput("\x0f");
+  editor.handleInput("\x14");
+  assert.equal(overlays.length, 0);
+  toggle("\x12");
+  toggle("\x19");
+  assert.deepEqual(settingsManager.getSettings(), before);
+  assert.ok(!mode.toolOutputExpanded);
+});
 
-  await commands.get("trace")!("", ctx);
+test("/trace follows live Pi messages and steps through the prompt, thinking, tools and replies", async (t) => {
+  const { mode, load, overlays, document } = createTui();
+  const { trace, shutdown } = load();
+  t.after(shutdown);
+  await trace();
+  const inspector = overlays[0]!;
+  const screen = () => inspector.render(60).join("\n");
+  assert.match(screen(), /^─ trace 1\/1 · system prompt ─[\s\S]*You are a test agent\./);
+  const at = (minute: number) => new Date().setHours(9, minute, 0, 0);
+  mode.addMessageToChat({ role: "user", content: "fix the bug", timestamp: at(5) });
+  const first = {
+    role: "assistant", content: [{ type: "thinking", thinking: "plan the fix" }],
+    stopReason: "pending", model: "claude-test", timestamp: at(6), usage: { input: 1, cacheRead: 0, cacheWrite: 0 },
+  };
+  await mode.handleEvent({ type: "message_start", message: first });
+  assert.match(screen(), /plan the fix/);
+  assert.doesNotMatch(document.render(60).join("\n"), /plan the fix/);
+  const call = { type: "toolCall", id: "test", name: "bash", arguments: { command: "npm test" } };
+  const request = { ...first, content: [...first.content, call], stopReason: "toolUse" };
+  await mode.handleEvent({ type: "message_update", message: request });
+  await mode.handleEvent({ type: "message_end", message: request });
+  await mode.handleEvent({ type: "tool_execution_start", toolCallId: "test", toolName: "bash", args: call.arguments });
+  await mode.handleEvent({ type: "tool_execution_update", toolCallId: "test", partialResult: { content: [{ type: "text", text: "running" }] } });
+  assert.match(screen(), /running/);
+  await mode.handleEvent({ type: "tool_execution_end", toolCallId: "test", result: { content: [{ type: "text", text: "ran the tests" }] } });
+  assert.match(screen(), /ran the tests/);
+  const last = { ...first, content: [{ type: "thinking", thinking: "check it" }], timestamp: at(8) };
+  await mode.handleEvent({ type: "message_start", message: last });
+  assert.match(screen(), /check it/);
+  await mode.handleEvent({ type: "message_update", message: { ...last, content: [...last.content, { type: "text", text: "Fixed." }] } });
+  assert.doesNotMatch(document.render(60).join("\n"), /check it|ran the tests/);
+
   const pages: string[] = [];
   for (let page = 0; page < 6; page++) {
     const lines = inspector!.render(60);
@@ -264,6 +254,4 @@ test("/trace steps from the system prompt through the rendered transcript, inclu
   assert.match(pages[3]!, /^─ trace 3\/6 · think · 09:06 · claude-test ─[\s\S]*plan the fix/);
   assert.match(pages[4]!, /^─ trace 2\/6 · user · 09:05 ─[\s\S]*fix the bug/);
   assert.match(pages[5]!, /^─ trace 1\/6 · system prompt ─[\s\S]*You are a test agent\./);
-
-  shutdown();
 });

@@ -1,31 +1,51 @@
 import {
   AssistantMessageComponent,
   BashExecutionComponent,
-  BranchSummaryMessageComponent,
-  CompactionSummaryMessageComponent,
-  CustomMessageComponent,
   InteractiveMode,
   SkillInvocationMessageComponent,
   ToolExecutionComponent,
   UserMessageComponent,
+  type CustomEditor,
   type ExtensionAPI,
+  type ExtensionContext,
+  type MessageStartEvent,
   type SessionEntry,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Spacer, type Component } from "@earendil-works/pi-tui";
-import { hasMessageText, renderTraceGroup, type TraceRow } from "./format.ts";
+import { Spacer, type Component, type Container } from "@earendil-works/pi-tui";
+import { renderTraceGroup, type TraceRow } from "./format.ts";
 import { showTraceInspector, type TraceItem } from "./trace-inspector.ts";
-
-// Keep the theme, not the ctx: Pi's theme follows theme switches, while a ctx goes stale when its session ends.
-let currentTheme: Theme | undefined;
 
 type Interactive = {
   chatContainer: Container;
-  sessionManager: { getBranch(): SessionEntry[] };
+  documentContainer: Container;
+  defaultEditor: CustomEditor;
+  editor: Partial<CustomEditor>;
+  setHiddenThinkingLabel(label: string): void;
+  addMessageToChat(message: MessageStartEvent["message"], options?: unknown): void;
+  renderSessionEntries(entries: SessionEntry[], options?: unknown): void;
   rebuildChatFromMessages(): void;
+  addCacheMissNotice(): void;
+  addCacheWarmingUsage(): void;
+  addCompactionCostNotice(): void;
 };
-// Pi's interactive mode outlives this module: /reload imports a fresh copy after Pi has redrawn the transcript.
-const shared = ((globalThis as { [key: symbol]: unknown })[Symbol.for("pi-tiny-tools")] ??= {}) as { interactive?: Interactive };
+
+// Pi doesn't expose the chat. Capture this UI's receiver during one synchronous call,
+// including on /reload when Pi has already drawn the session. Never leave a prototype patched.
+function interactiveMode(ctx: ExtensionContext): Interactive | undefined {
+  const prototype = InteractiveMode.prototype as unknown as Interactive;
+  let mode: Interactive | undefined;
+  const restore = patchMethod(prototype, "setHiddenThinkingLabel", (set) => function (this: Interactive, label) {
+    mode = this;
+    set.call(this, label);
+  });
+  try {
+    ctx.ui.setHiddenThinkingLabel("");
+    return mode;
+  } finally {
+    restore();
+  }
+}
 
 function patchMethod<T extends object, K extends keyof T>(
   target: T,
@@ -43,62 +63,54 @@ function patchMethod<T extends object, K extends keyof T>(
   };
 }
 
-function traceRow(component: unknown): TraceRow | undefined {
+// Capture metadata while Pi still has the message. Only live components need private
+// state below (bracket access); the inspector doesn't need to know about any of it.
+const metadata = new WeakMap<Component, { time: number; label?: string }>();
+
+function assistant(component: Component): Extract<MessageStartEvent["message"], { role: "assistant" }> | undefined {
+  return component instanceof AssistantMessageComponent ? component["lastMessage"] : undefined;
+}
+
+function traceRow(component: Component): TraceRow | undefined {
   if (component instanceof ToolExecutionComponent) {
-    const tool = component as unknown as { hideComponent?: unknown; toolName: string; result?: { isError?: unknown }; isPartial?: unknown };
-    if (tool.hideComponent === true) return undefined;
+    if (component["hideComponent"]) return undefined;
+    const result = component["result"];
     return {
-      name: tool.toolName,
-      color: tool.result?.isError ? "error" : tool.result && tool.isPartial !== true ? "success" : "accent",
+      name: component["toolName"],
+      color: result?.isError ? "error" : result && !component["isPartial"] ? "success" : "accent",
     };
   }
   if (component instanceof AssistantMessageComponent) {
-    return hasMessageText(component, "thinking") ? { name: "think", color: "thinkingText" } : undefined;
+    if (!assistant(component)?.content.some((part) => part.type === "thinking" && part.thinking.trim())) return undefined;
+    // An empty label omits even the spacer. Pi keeps this flag across streaming updates.
+    if (!component["hideThinkingBlock"]) component.setHideThinkingBlock(true);
+    return { name: "think", color: "thinkingText" };
   }
   if (component instanceof BashExecutionComponent) {
     // Pi records `!!` as the dim color key. The actual theme colors can be identical.
-    const { colorKey, status } = component as unknown as { colorKey: string; status: string };
+    const status = component["status"];
     return {
-      name: colorKey === "dim" ? "!!" : "!",
+      name: component["colorKey"] === "dim" ? "!!" : "!",
       color: status === "running" ? "accent" : status === "complete" ? "success" : "error",
     };
   }
-  if (component instanceof CustomMessageComponent) {
-    const message = (component as unknown as { message: { customType: string } }).message;
-    return { name: message.customType, color: "customMessageLabel" };
-  }
-  if (component instanceof BranchSummaryMessageComponent) return { name: "branch summary", color: "customMessageLabel" };
-  if (component instanceof CompactionSummaryMessageComponent) return { name: "compaction", color: "customMessageLabel" };
-  if (component instanceof SkillInvocationMessageComponent) {
-    return { name: (component as unknown as { skillBlock: { name: string } }).skillBlock.name, color: "customMessageLabel" };
-  }
-  const entry = (component as { entry?: { type: string; customType: string } }).entry;
-  return entry?.type === "custom" ? { name: entry.customType, color: "customMessageLabel" } : undefined;
+  const entry = (component as { entry?: SessionEntry }).entry;
+  const name = component instanceof SkillInvocationMessageComponent ? component["skillBlock"].name
+    : entry?.type === "custom" ? entry.customType : metadata.get(component)?.label;
+  return name === undefined ? undefined : { name, color: "customMessageLabel" };
 }
 
-// The inspector draws a message as its thinking and tells items apart by component, so a reply needs its own.
-const replies = new WeakMap<AssistantMessageComponent, Component>();
-
-function reply(message: AssistantMessageComponent): Component {
-  let view = replies.get(message);
-  if (!view) replies.set(message, (view = { render: (width) => message.render(width), invalidate() {} }));
-  return view;
-}
-
-// Most of Pi's components drop their message, so each keeps the time of the message Pi drew it for.
-const times = new WeakMap<Component, number>();
-
-function traceItems(): TraceItem[] {
+function traceItems(chat: Container): TraceItem[] {
   let time: number | undefined;
-  return (shared.interactive?.chatContainer.children ?? []).flatMap((component): TraceItem[] => {
-    const message = (component as { lastMessage?: { model: string; timestamp: number } }).lastMessage;
+  return chat.children.flatMap((component): TraceItem[] => {
+    const message = assistant(component);
     // Tool calls, and anything else drawn without a message, take the time of the message before them.
-    time = times.get(component) ?? message?.timestamp ?? time;
+    time = metadata.get(component)?.time ?? message?.timestamp ?? time;
     if (component instanceof UserMessageComponent) return [{ component, row: { name: "user", color: "text" }, time }];
     const row = traceRow(component);
-    const items: TraceItem[] = row ? [{ component, row, time, model: message?.model }] : [];
-    if (component instanceof AssistantMessageComponent && hasMessageText(component, "text")) {
-      items.push({ component: reply(component), row: { name: "assistant", color: "text" }, time, model: message?.model });
+    const items: TraceItem[] = row ? [{ component, row, time, model: message?.model, thinking: message?.content }] : [];
+    if (message?.content.some((part) => part.type === "text" && part.text.trim())) {
+      items.push({ component, row: { name: "assistant", color: "text" }, time, model: message.model });
     }
     return items;
   });
@@ -106,8 +118,6 @@ function traceItems(): TraceItem[] {
 
 type Group = { rows: TraceRow[]; lines: string[] };
 type Frame = { width: number; groups: Group[]; parts: (readonly string[])[]; lines: string[] };
-// Pi replaces the children array on clear(), so a rebuild releases the previous transcript.
-const frames = new WeakMap<Component[], Frame>();
 const blank = [""];
 
 function sameRows(a: TraceRow[], b: TraceRow[]): boolean {
@@ -118,8 +128,7 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
   return a === b || (a.length === b.length && a.every((line, i) => line === b[i]));
 }
 
-function renderTraceGroups(children: Component[], width: number): string[] {
-  const previous = frames.get(children);
+function renderTraceGroups(children: Component[], width: number, theme: Theme, previous?: Frame): Frame {
   const parts: (readonly string[])[] = [];
   const groups: Group[] = [];
   let rows: TraceRow[] = [];
@@ -128,7 +137,7 @@ function renderTraceGroups(children: Component[], width: number): string[] {
   const flushRows = (): void => {
     if (rows.length === 0) return;
     const old = previous?.width === width ? previous.groups[groups.length] : undefined;
-    const group = old && sameRows(rows, old.rows) ? old : { rows, lines: renderTraceGroup(rows, width, currentTheme) };
+    const group = old && sameRows(rows, old.rows) ? old : { rows, lines: renderTraceGroup(rows, width, theme) };
     groups.push(group);
     if (parts.length > 0) parts.push(blank);
     parts.push(group.lines);
@@ -162,93 +171,98 @@ function renderTraceGroups(children: Component[], width: number): string[] {
     parts.every((part, i) => sameLines(part, previous.parts[i]!));
   // A single rendered message can exceed the JS argument limit for push(...lines).
   const lines = unchanged ? previous.lines : parts.flat();
-  frames.set(children, { width, groups, parts, lines });
-  return lines;
+  return { width, groups, parts, lines };
 }
 
 export default function tinyTools(pi: ExtensionAPI): void {
+  let chat: Container | undefined;
+  const inspect = (ctx: ExtensionContext) => showTraceInspector(ctx, () => chat ? traceItems(chat) : []);
   pi.registerCommand("trace", {
     description: "Step through the transcript with minimized items expanded",
-    handler: async (_args, ctx) => showTraceInspector(ctx, traceItems),
+    handler: (_args, ctx) => inspect(ctx),
   });
-  pi.registerShortcut("alt+t", {
-    description: "Toggle the trace inspector",
-    handler: (ctx) => showTraceInspector(ctx, traceItems),
-  });
+  pi.registerShortcut("alt+t", { description: "Toggle the trace inspector", handler: inspect });
 
-  let restorePatches: (() => void)[] = [];
-
-  // Workflow subagents load this extension in the same process; only the TUI session may patch or theme.
+  const cleanup: (() => void)[] = [];
   pi.on("session_start", (event, ctx) => {
     if (ctx.mode !== "tui") return;
-    currentTheme = ctx.ui.theme;
-    // Pi omits hidden runs entirely with an empty label, preserving the native reply and prompt markers.
-    ctx.ui.setHiddenThinkingLabel("");
-    const interactive = InteractiveMode.prototype as unknown as {
-      addMessageToChat(this: { chatContainer: Container }, message: { role?: unknown; display?: unknown; timestamp: number }, options?: unknown): void;
-      renderSessionEntries(this: Interactive, entries: SessionEntry[], options?: unknown): void;
-      addCacheMissNotice(): void;
-      addCacheWarmingUsage(): void;
-      addCompactionCostNotice(): void;
-      toggleToolOutputExpansion(): void;
-      toggleThinkingBlockVisibility(): void;
+    const mode = interactiveMode(ctx);
+    if (!mode) return;
+    const { chatContainer, documentContainer, defaultEditor, editor } = mode;
+    const { theme } = ctx.ui;
+    const index = documentContainer.children.indexOf(chatContainer);
+    if (index < 0) return;
+    chat = chatContainer;
+
+    // Keep Pi's live components intact. A passive view has no mouse targets at the
+    // hidden children's native heights, so clicks can't reveal thinking or tools.
+    let frame: Frame | undefined;
+    const view: Component = {
+      render(width) {
+        frame = renderTraceGroups(chatContainer.children, width, theme, frame);
+        return frame.lines;
+      },
+      invalidate() {
+        frame = undefined;
+        chatContainer.invalidate();
+      },
     };
-    const silence = () => () => {};
-    // Pi's expand toggles change nothing here, and Ctrl+T would also save a setting, so both open the inspector.
-    const inspect = () => () => void showTraceInspector(ctx, traceItems);
-    restorePatches = [
-      patchMethod(AssistantMessageComponent.prototype, "updateContent", (original) => function (
-        this: AssistantMessageComponent,
-        message: Parameters<AssistantMessageComponent["updateContent"]>[0],
-        isStreaming?: boolean,
-      ) {
-        (this as unknown as { hideThinkingBlock: boolean }).hideThinkingBlock = true;
-        original.call(this, message, isStreaming);
-      }),
-      patchMethod(Container.prototype, "render", (original) => function (this: Container, width: number) {
-        return this.children.some(traceRow) ? renderTraceGroups(this.children, width) : original.call(this, width);
-      }),
-      patchMethod(Container.prototype, "invalidate", (original) => function (this: Container) {
-        frames.delete(this.children);
-        original.call(this);
-      }),
-      // Pi routes clicks by each child's native height, and a click on a reply would reveal its thinking.
-      patchMethod(Container.prototype, "handleMouse", (original) => function (this: Container, event) {
-        return this.children.some(traceRow) ? undefined : original.call(this, event);
-      }),
-      patchMethod(interactive, "renderSessionEntries", (original) => function (entries, options): void {
-        shared.interactive = this;
-        const branch = this.sessionManager.getBranch();
-        const compaction = branch.findLast((entry) => entry.type === "compaction");
-        if (!compaction || entries.some((entry) => entry.id === compaction.id)) {
-          original.call(this, branch, options);
-        } else if (this.chatContainer.children.length === 0) {
-          // After compacting, Pi clears the chat, renders what precedes the newest summary, then appends the summary.
-          const index = branch.indexOf(compaction);
-          const rendered = new Set(entries.map((entry) => entry.id));
-          original.call(this, branch.filter((entry, i) => i < index || rendered.has(entry.id)), options);
+    documentContainer.children[index] = view;
+    cleanup.push(() => {
+      const slot = documentContainer.children.indexOf(view);
+      if (slot >= 0) documentContainer.children[slot] = chatContainer;
+    });
+
+    // Pi reserves these shortcuts. Bind the actions, not the keys, so focus,
+    // conflicts and remaps still go through the editor. Later editors inherit them.
+    const open = () => void inspect(ctx);
+    for (const target of new Set([defaultEditor, editor])) {
+      for (const action of ["app.tools.expand", "app.thinking.toggle"] as const) {
+        const original = target.actionHandlers?.get(action);
+        if (!original || !target.onAction) continue;
+        target.onAction(action, open);
+        cleanup.push(() => {
+          if (target.actionHandlers?.get(action) === open) target.onAction?.(action, original);
+        });
+      }
+    }
+
+    cleanup.push(
+      patchMethod(mode, "renderSessionEntries", (render) => (entries, options) => {
+        const branch = ctx.sessionManager.getBranch();
+        const index = branch.findLastIndex((entry) => entry.type === "compaction");
+        if (index < 0 || entries.some((entry) => entry.id === branch[index]!.id)) {
+          render.call(mode, branch, options);
+        } else if (chatContainer.children.length === 0) {
+          // Live compaction draws retained entries, then appends the summary itself.
+          const retained = new Set(entries.map((entry) => entry.id));
+          render.call(mode, branch.filter((entry, i) => i < index || retained.has(entry.id)), options);
         } else {
-          // A turn-boundary compaction renders the entries chained after its summary separately.
-          original.call(this, entries, options);
+          // Turn-boundary entries after the summary arrive in a separate batch.
+          render.call(mode, entries, options);
         }
       }),
-      patchMethod(interactive, "addMessageToChat", (original) => function (this: { chatContainer: Container }, message, options): void {
-        const added = this.chatContainer.children.length;
-        original.call(this, message.role === "custom" ? { ...message, display: true } : message, options);
-        for (const child of this.chatContainer.children.slice(added)) times.set(child, message.timestamp);
+      patchMethod(mode, "addMessageToChat", (add) => (message, options) => {
+        const start = chatContainer.children.length;
+        add.call(mode, message.role === "custom" ? { ...message, display: true } : message, options);
+        const label = message.role === "custom" ? message.customType
+          : message.role === "branchSummary" ? "branch summary"
+          : message.role === "compactionSummary" ? "compaction" : undefined;
+        for (const child of chatContainer.children.slice(start)) {
+          if (!(child instanceof Spacer)) metadata.set(child, { time: message.timestamp, label });
+        }
       }),
-      patchMethod(interactive, "addCacheMissNotice", silence),
-      patchMethod(interactive, "addCacheWarmingUsage", silence),
-      patchMethod(interactive, "addCompactionCostNotice", silence),
-      patchMethod(interactive, "toggleToolOutputExpansion", inspect),
-      patchMethod(interactive, "toggleThinkingBlockVisibility", inspect),
-    ];
-    // On /reload Pi redraws the transcript before this runs, without these patches.
-    if (event.reason === "reload") shared.interactive?.rebuildChatFromMessages();
+    );
+    // Only silence the transcript writers, never Pi's settings or usage accounting.
+    for (const name of ["addCacheMissNotice", "addCacheWarmingUsage", "addCompactionCostNotice"] as const) {
+      cleanup.push(patchMethod(mode, name, () => () => {}));
+    }
+    // Pi draws before binding extensions on /reload and session replacement.
+    if (event.reason !== "startup") mode.rebuildChatFromMessages();
   });
 
   pi.on("session_shutdown", () => {
-    for (const restore of restorePatches.reverse()) restore();
-    restorePatches = [];
+    for (const restore of cleanup.splice(0).reverse()) restore();
+    chat = undefined;
   });
 }

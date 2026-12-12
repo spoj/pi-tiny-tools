@@ -8,22 +8,6 @@ export type TraceRow = {
 
 const PREFIX_WIDTH = 3;
 
-function messageParts(component: unknown): Record<string, unknown>[] {
-  return (component as { lastMessage?: { content?: Record<string, unknown>[] } }).lastMessage?.content ?? [];
-}
-
-// Only the selected trace item needs its thinking blocks joined into a string.
-export function hasMessageText(component: unknown, type: "thinking" | "text"): boolean {
-  return messageParts(component).some((part) => part.type === type && typeof part[type] === "string" && part[type].trim());
-}
-
-export function thinkingText(component: unknown): string {
-  return messageParts(component)
-    .flatMap((part) => part.type === "thinking" && typeof part.thinking === "string" ? [part.thinking.trim()] : [])
-    .filter(Boolean)
-    .join("\n\n");
-}
-
 export function formatTime(time: number, now = new Date()): string {
   const date = new Date(time);
   const clock = date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });

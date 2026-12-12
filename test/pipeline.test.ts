@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-test("hidden custom messages stay hidden through the real agent session pipeline", async (t) => {
+test("the real session pipeline preserves hidden messages and reattaches after reload", async (t) => {
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   const previousOffline = process.env.PI_OFFLINE;
   const agentDir = mkdtempSync(join(tmpdir(), "tiny-tools-agent-"));
@@ -23,6 +23,7 @@ test("hidden custom messages stay hidden through the real agent session pipeline
   const { createAgentSessionFromServices, createAgentSessionServices, InteractiveMode, SessionManager } =
     await import("@earendil-works/pi-coding-agent");
   const { default: tinyTools } = await import("../src/index.ts");
+  const { createTui } = await import("./tui.ts");
   const interactivePrototype = InteractiveMode.prototype as unknown as { addMessageToChat: unknown };
   const nativeAddMessageToChat = interactivePrototype.addMessageToChat;
 
@@ -38,12 +39,15 @@ test("hidden custom messages stay hidden through the real agent session pipeline
     sessionManager: SessionManager.inMemory(cwd),
     sessionStartEvent: { type: "session_start", reason: "startup" },
   });
-  await session.bindExtensions({ mode: "tui" });
-  assert.notEqual(interactivePrototype.addMessageToChat, nativeAddMessageToChat);
+  const { mode, document } = createTui();
+  mode.runtimeHost.session = session;
+  await session.bindExtensions({ mode: "tui", uiContext: mode.createExtensionUIContext() });
+  assert.equal(interactivePrototype.addMessageToChat, nativeAddMessageToChat);
+  assert.notEqual(mode.addMessageToChat, nativeAddMessageToChat);
   t.after(async () => {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     session.dispose();
-    assert.equal(interactivePrototype.addMessageToChat, nativeAddMessageToChat);
+    assert.equal(mode.addMessageToChat, nativeAddMessageToChat);
   });
 
   const message = { role: "custom", customType: "hidden-probe", content: "secret", display: false, timestamp: 123 };
@@ -54,4 +58,15 @@ test("hidden custom messages stay hidden through the real agent session pipeline
   const stored = session.sessionManager.getEntries().find((entry) => entry.type === "custom_message");
   assert.equal(stored?.type === "custom_message" && stored.display, false);
   assert.equal(message.display, false);
+  mode.rebuildChatFromMessages();
+  assert.match(document.render(60).join("\n"), /hidden-probe/);
+  assert.doesNotMatch(document.render(60).join("\n"), /secret/);
+
+  await session.reload({ beforeSessionStart() {
+    assert.equal(mode.addMessageToChat, nativeAddMessageToChat);
+    mode.rebuildChatFromMessages();
+    assert.deepEqual(document.render(60), []);
+  } });
+  assert.match(document.render(60).join("\n"), /hidden-probe/);
+  assert.equal(stored?.type === "custom_message" && stored.display, false);
 });

@@ -1,8 +1,14 @@
-import { getMarkdownTheme, UserMessageComponent, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { getMarkdownTheme, UserMessageComponent, type AssistantMessageComponent, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, Markdown, matchesKey, Text, truncateToWidth, visibleWidth, type Component, type KeybindingsManager, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
-import { formatTime, stripTerminalSequences, thinkingText, type TraceRow } from "./format.ts";
+import { formatTime, stripTerminalSequences, type TraceRow } from "./format.ts";
 
-export type TraceItem = { component: Component; row: TraceRow; time?: number; model?: string };
+export type TraceItem = {
+  component: Component;
+  row: TraceRow;
+  time?: number;
+  model?: string;
+  thinking?: Parameters<AssistantMessageComponent["updateContent"]>[0]["content"];
+};
 
 type Expandable = { setExpanded?(expanded: boolean): void };
 
@@ -19,7 +25,7 @@ export class TraceInspector implements Component {
   private readonly keybindings: KeybindingsManager;
   private readonly thinking: Markdown;
   private thinkingSource = "";
-  private selected: Component | undefined;
+  private selected: TraceItem | undefined;
   private expanded: Component | undefined;
   private followNewest = true;
   private scroll = 0;
@@ -49,7 +55,7 @@ export class TraceInspector implements Component {
     else if (matchesKey(data, "shift+g") || matchesKey(data, "end")) this.pinned = true;
     else {
       const items = this.items();
-      const index = items.findIndex((item) => item.component === this.selected);
+      const index = this.selectedIndex(items);
       if (matchesKey(data, "l") || matchesKey(data, "right")) this.select(items, index + 1);
       else if (matchesKey(data, "h") || matchesKey(data, "left")) this.select(items, index - 1);
       else if (matchesKey(data, "shift+l")) this.select(items, items.length - 1);
@@ -69,7 +75,7 @@ export class TraceInspector implements Component {
 
   render(width: number): string[] {
     const items = this.items();
-    let index = items.findIndex((item) => item.component === this.selected);
+    let index = this.selectedIndex(items);
     if (index === -1 || (this.followNewest && index < items.length - 1)) {
       index = items.length - 1;
       this.select(items, index);
@@ -80,7 +86,7 @@ export class TraceInspector implements Component {
       this.expanded = item.component;
     }
 
-    const content = this.renderItem(item.component, width);
+    const content = this.renderItem(item, width);
     const height = this.bodyHeight();
     const maxScroll = Math.max(0, content.length - height);
     if (this.pinned) this.scroll = maxScroll;
@@ -101,9 +107,16 @@ export class TraceInspector implements Component {
     this.thinking.invalidate();
   }
 
+  private selectedIndex(items: TraceItem[]): number {
+    // Thinking and the reply share one live Pi component, but are different pages.
+    const selected = this.selected;
+    if (!selected) return -1;
+    return items.findIndex((item) => item.component === selected.component && Boolean(item.thinking) === Boolean(selected.thinking));
+  }
+
   private select(items: TraceItem[], index: number): void {
     if (index < 0 || index >= items.length) return;
-    this.selected = items[index]!.component;
+    this.selected = items[index];
     this.followNewest = index === items.length - 1;
     this.scroll = 0;
     this.pinned = false;
@@ -123,9 +136,9 @@ export class TraceInspector implements Component {
     this.pinned = false;
   }
 
-  private renderItem(component: Component, width: number): readonly string[] {
-    const thinking = thinkingText(component);
-    if (!thinking) return component.render(width);
+  private renderItem(item: TraceItem, width: number): readonly string[] {
+    if (!item.thinking) return item.component.render(width);
+    const thinking = item.thinking.flatMap((part) => part.type === "thinking" ? [part.thinking.trim()] : []).filter(Boolean).join("\n\n");
     if (thinking !== this.thinkingSource) {
       this.thinkingSource = thinking;
       this.thinking.setText(thinking);
