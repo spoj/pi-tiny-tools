@@ -26,7 +26,7 @@ function click(y: number): TuiMouseEvent {
   return { type: "click", button: "left", x: 3, y, screenX: 3, screenY: y, width: 60, height: 10, shift: false, alt: false, ctrl: false };
 }
 
-test("internal traces stay compact while native expansion state changes", () => {
+test("internal traces stay compact while native expansion state changes", (t) => {
   initTheme();
   const toolPrototype = ToolExecutionComponent.prototype as unknown as { render: unknown };
   const bashPrototype = BashExecutionComponent.prototype as unknown as Record<string, unknown>;
@@ -36,7 +36,7 @@ test("internal traces stay compact while native expansion state changes", () => 
     updateContent: (this: unknown, message: unknown, isStreaming?: boolean) => void;
   };
   const userPrototype = UserMessageComponent.prototype as unknown as { render: unknown };
-  const containerPrototype = Container.prototype as unknown as { render: unknown; handleMouse: unknown };
+  const containerPrototype = Container.prototype as unknown as { render: unknown; handleMouse: unknown; invalidate: unknown };
   const interactivePrototype = InteractiveMode.prototype as unknown as Record<(typeof NOTICES)[number], (this: unknown) => void> & {
     addMessageToChat(this: unknown, message: unknown, options?: unknown): void;
     renderSessionEntries(this: unknown, entries: unknown[], options?: unknown): void;
@@ -51,6 +51,7 @@ test("internal traces stay compact while native expansion state changes", () => 
     userRender: userPrototype.render,
     containerRender: containerPrototype.render,
     containerMouse: containerPrototype.handleMouse,
+    containerInvalidate: containerPrototype.invalidate,
     addMessageToChat: interactivePrototype.addMessageToChat,
     notices: NOTICES.map((key) => interactivePrototype[key]),
   };
@@ -73,14 +74,17 @@ test("internal traces stay compact while native expansion state changes", () => 
   const colors: Array<[string, string]> = [];
   const bashUi = { requestRender() {} } as ConstructorParameters<typeof BashExecutionComponent>[1];
   const shells = [new BashExecutionComponent("pwd", bashUi, true), new BashExecutionComponent("pwd", bashUi, true), new BashExecutionComponent("pwd", bashUi)];
-  const dimRule = (shells[0]!.children[1] as unknown as { color: (text: string) => string }).color("─");
+  t.after(() => {
+    for (const shell of shells) shell.setComplete(0, false);
+    handlers.get("session_shutdown")?.();
+  });
   handlers.get("session_start")?.({}, {
     mode: "tui",
     ui: {
       theme: {
         fg: (color: string, text: string) => {
           colors.push([color, text]);
-          return color === "dim" && text === "─" ? dimRule : text;
+          return text;
         },
       },
       setHiddenThinkingLabel: (label: string) => { hiddenThinkingLabel = label; },
@@ -90,7 +94,7 @@ test("internal traces stay compact while native expansion state changes", () => 
   assert.equal(toolPrototype.render, native.toolRender);
   assert.deepEqual(["appendOutput", "setComplete", "setExpanded", "invalidate"].map((key) => bashPrototype[key]), native.bash);
   assert.equal(Object.hasOwn(CustomMessageComponent.prototype, "render"), false);
-  assert.notEqual(assistantPrototype.render, native.assistantRender);
+  assert.equal(assistantPrototype.render, native.assistantRender);
   assert.equal(assistantPrototype.setHideThinkingBlock, native.setHideThinking);
   assert.notEqual(assistantPrototype.updateContent, native.updateContent);
   assert.equal(userPrototype.render, native.userRender);
@@ -136,7 +140,7 @@ test("internal traces stay compact while native expansion state changes", () => 
     pendingTools: new Map(),
     session: { extensionRunner: { getMessageRenderer: () => undefined } },
     sessionManager,
-    settingsManager: { getShowCacheMissNotices: () => false },
+    settingsManager: { getNotices: () => ({ cacheMisses: false }) },
     toolOutputExpanded: false,
     ui: { requestRender() {} },
   };
@@ -288,8 +292,55 @@ test("internal traces stay compact while native expansion state changes", () => 
   assert.equal(userPrototype.render, native.userRender);
   assert.equal(containerPrototype.render, native.containerRender);
   assert.equal(containerPrototype.handleMouse, native.containerMouse);
+  assert.equal(containerPrototype.invalidate, native.containerInvalidate);
   assert.equal(interactivePrototype.addMessageToChat, native.addMessageToChat);
   assert.deepEqual(NOTICES.map((key) => interactivePrototype[key]), native.notices);
+});
+
+test("long transcripts reuse compact groups without freezing streaming replies or theme colors", (t) => {
+  let style = "";
+  const styled: string[] = [];
+  const theme = {
+    fg(_color: string, text: string) {
+      styled.push(text);
+      return style + text;
+    },
+  };
+  tinyTools({
+    on(name: string, handler: (event?: unknown, ctx?: unknown) => void) {
+      if (name === "session_start") handler({}, { mode: "tui", ui: { theme, setHiddenThinkingLabel() {} } });
+      if (name === "session_shutdown") t.after(() => handler());
+    },
+    registerCommand() {},
+    registerShortcut() {},
+  } as unknown as ExtensionAPI);
+
+  const chat = new Container();
+  const note = (customType: string) => Object.assign(new Text("hidden"), { entry: { type: "custom", customType } });
+  chat.addChild(note("first"));
+  chat.addChild(note("second"));
+  let lines = Array<string>(150_000).fill("long message");
+  chat.addChild({ render: () => lines, invalidate() {} });
+  const first = chat.render(60);
+  assert.equal(first.length, lines.length + 1);
+  assert.equal(first[0], " › first second");
+  styled.length = 0;
+  assert.equal(chat.render(60), first);
+  lines = ["updated"];
+  assert.deepEqual(chat.render(60), [" › first second", "updated"]);
+  assert.equal(styled.length, 0);
+  assert.equal(first.at(-1), "long message");
+
+  const last = note("last");
+  chat.addChild(last);
+  assert.deepEqual(chat.render(60), [" › first second", "updated", "", " › last"]);
+  assert.ok(!styled.includes("first"));
+  last.entry.customType = "renamed";
+  assert.equal(chat.render(60).at(-1), " › renamed");
+  assert.deepEqual(chat.render(10).slice(0, 2), [" › first", "   second"]);
+  style = "\x1b[33m";
+  chat.invalidate();
+  assert.match(chat.render(10)[0]!, /\x1b\[33mfirst/);
 });
 
 test("in-process print sessions neither patch nor replace the TUI theme", () => {

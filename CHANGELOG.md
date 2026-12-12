@@ -1,0 +1,8 @@
+# Changelog
+
+## [0.2.0]
+
+- Jump between user messages in `/trace` with Pi's prompt keys (`Ctrl+Shift+↑` / `Ctrl+Shift+↓`). Remapped expand toggles now close the inspector too.
+- Fix letter shortcuts in terminals using Kitty or xterm key sequences.
+- Reuse unchanged compact rows on Pi 1.10.0 and avoid stack overflows on very long messages.
+- Distinguish `!` from `!!` even when the theme gives both the same color.

@@ -13,7 +13,7 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, type Component } from "@earendil-works/pi-tui";
-import { messageText, renderTraceGroup, stripTerminalSequences, type TraceRow } from "./format.ts";
+import { hasMessageText, renderTraceGroup, type TraceRow } from "./format.ts";
 import { showTraceInspector, type TraceItem } from "./trace-inspector.ts";
 
 // Keep the theme, not the ctx: Pi's theme follows theme switches, while a ctx goes stale when its session ends.
@@ -43,10 +43,6 @@ function patchMethod<T extends object, K extends keyof T>(
   };
 }
 
-function isBlank(line: string): boolean {
-  return stripTerminalSequences(line).trim() === "";
-}
-
 function traceRow(component: unknown): TraceRow | undefined {
   if (component instanceof ToolExecutionComponent) {
     const tool = component as unknown as { hideComponent?: unknown; toolName: string; result?: { isError?: unknown }; isPartial?: unknown };
@@ -57,14 +53,13 @@ function traceRow(component: unknown): TraceRow | undefined {
     };
   }
   if (component instanceof AssistantMessageComponent) {
-    return messageText(component, "thinking") ? { name: "think", color: "thinkingText" } : undefined;
+    return hasMessageText(component, "thinking") ? { name: "think", color: "thinkingText" } : undefined;
   }
   if (component instanceof BashExecutionComponent) {
-    // Pi keeps no excludeFromContext flag, but `!!` commands draw their borders dim.
-    const border = component.children[1] as unknown as { color: (text: string) => string };
-    const status = (component as unknown as { status: string }).status;
+    // Pi records `!!` as the dim color key. The actual theme colors can be identical.
+    const { colorKey, status } = component as unknown as { colorKey: string; status: string };
     return {
-      name: currentTheme && border.color("─") === currentTheme.fg("dim", "─") ? "!!" : "!",
+      name: colorKey === "dim" ? "!!" : "!",
       color: status === "running" ? "accent" : status === "complete" ? "success" : "error",
     };
   }
@@ -102,28 +97,47 @@ function traceItems(): TraceItem[] {
     if (component instanceof UserMessageComponent) return [{ component, row: { name: "user", color: "text" }, time }];
     const row = traceRow(component);
     const items: TraceItem[] = row ? [{ component, row, time, model: message?.model }] : [];
-    if (component instanceof AssistantMessageComponent && messageText(component, "text")) {
+    if (component instanceof AssistantMessageComponent && hasMessageText(component, "text")) {
       items.push({ component: reply(component), row: { name: "assistant", color: "text" }, time, model: message?.model });
     }
     return items;
   });
 }
 
+type Group = { rows: TraceRow[]; lines: string[] };
+type Frame = { width: number; groups: Group[]; parts: (readonly string[])[]; lines: string[] };
+// Pi replaces the children array on clear(), so a rebuild releases the previous transcript.
+const frames = new WeakMap<Component[], Frame>();
+const blank = [""];
+
+function sameRows(a: TraceRow[], b: TraceRow[]): boolean {
+  return a.length === b.length && a.every((row, i) => row.name === b[i]!.name && row.color === b[i]!.color);
+}
+
+function sameLines(a: readonly string[], b: readonly string[]): boolean {
+  return a === b || (a.length === b.length && a.every((line, i) => line === b[i]));
+}
+
 function renderTraceGroups(children: Component[], width: number): string[] {
-  const output: string[] = [];
-  const rows: TraceRow[] = [];
+  const previous = frames.get(children);
+  const parts: (readonly string[])[] = [];
+  const groups: Group[] = [];
+  let rows: TraceRow[] = [];
   let spacing: string[] = [];
 
   const flushRows = (): void => {
     if (rows.length === 0) return;
-    if (output.length > 0) output.push("");
-    output.push(...renderTraceGroup(rows, width, currentTheme));
-    rows.length = 0;
+    const old = previous?.width === width ? previous.groups[groups.length] : undefined;
+    const group = old && sameRows(rows, old.rows) ? old : { rows, lines: renderTraceGroup(rows, width, currentTheme) };
+    groups.push(group);
+    if (parts.length > 0) parts.push(blank);
+    parts.push(group.lines);
+    rows = [];
   };
 
   for (const child of children) {
     if (child instanceof Spacer) {
-      spacing.push(...child.render(width));
+      for (const line of child.render(width)) spacing.push(line);
       continue;
     }
     const row = traceRow(child);
@@ -136,12 +150,20 @@ function renderTraceGroups(children: Component[], width: number): string[] {
     const lines = child.render(width);
     if (lines.length === 0) continue;
     flushRows();
-    output.push(...spacing, ...lines);
+    if (spacing.length) parts.push(spacing);
+    parts.push(lines);
     spacing = [];
   }
 
   flushRows();
-  return [...output, ...spacing];
+  if (spacing.length) parts.push(spacing);
+  // Like Pi's Container, reuse unchanged output so ancestors needn't copy all of scrollback.
+  const unchanged = previous?.width === width && parts.length === previous.parts.length &&
+    parts.every((part, i) => sameLines(part, previous.parts[i]!));
+  // A single rendered message can exceed the JS argument limit for push(...lines).
+  const lines = unchanged ? previous.lines : parts.flat();
+  frames.set(children, { width, groups, parts, lines });
+  return lines;
 }
 
 export default function tinyTools(pi: ExtensionAPI): void {
@@ -160,6 +182,7 @@ export default function tinyTools(pi: ExtensionAPI): void {
   pi.on("session_start", (event, ctx) => {
     if (ctx.mode !== "tui") return;
     currentTheme = ctx.ui.theme;
+    // Pi omits hidden runs entirely with an empty label, preserving the native reply and prompt markers.
     ctx.ui.setHiddenThinkingLabel("");
     const interactive = InteractiveMode.prototype as unknown as {
       addMessageToChat(this: { chatContainer: Container }, message: { role?: unknown; display?: unknown; timestamp: number }, options?: unknown): void;
@@ -174,13 +197,6 @@ export default function tinyTools(pi: ExtensionAPI): void {
     // Pi's expand toggles change nothing here, and Ctrl+T would also save a setting, so both open the inspector.
     const inspect = () => () => void showTraceInspector(ctx, traceItems);
     restorePatches = [
-      patchMethod(AssistantMessageComponent.prototype, "render", (original) => function (this: AssistantMessageComponent, width: number) {
-        const lines = original.call(this, width);
-        if (lines.every(isBlank)) return [];
-        if (!messageText(this, "thinking")) return lines;
-        // Drop the hidden thinking label but keep the leading spacer, which carries Pi's prompt marker.
-        return [lines[0]!, ...lines.slice(lines.findIndex((line) => !isBlank(line)))];
-      }),
       patchMethod(AssistantMessageComponent.prototype, "updateContent", (original) => function (
         this: AssistantMessageComponent,
         message: Parameters<AssistantMessageComponent["updateContent"]>[0],
@@ -192,6 +208,10 @@ export default function tinyTools(pi: ExtensionAPI): void {
       patchMethod(Container.prototype, "render", (original) => function (this: Container, width: number) {
         return this.children.some(traceRow) ? renderTraceGroups(this.children, width) : original.call(this, width);
       }),
+      patchMethod(Container.prototype, "invalidate", (original) => function (this: Container) {
+        frames.delete(this.children);
+        original.call(this);
+      }),
       // Pi routes clicks by each child's native height, and a click on a reply would reveal its thinking.
       patchMethod(Container.prototype, "handleMouse", (original) => function (this: Container, event) {
         return this.children.some(traceRow) ? undefined : original.call(this, event);
@@ -199,7 +219,7 @@ export default function tinyTools(pi: ExtensionAPI): void {
       patchMethod(interactive, "renderSessionEntries", (original) => function (entries, options): void {
         shared.interactive = this;
         const branch = this.sessionManager.getBranch();
-        const compaction = branch.filter((entry) => entry.type === "compaction").at(-1);
+        const compaction = branch.findLast((entry) => entry.type === "compaction");
         if (!compaction || entries.some((entry) => entry.id === compaction.id)) {
           original.call(this, branch, options);
         } else if (this.chatContainer.children.length === 0) {

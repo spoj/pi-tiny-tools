@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { InteractiveMode, SessionManager, type ExtensionAPI, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { AgentSession, initTheme, InteractiveMode, SessionManager, type ExtensionAPI, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { Container } from "@earendil-works/pi-tui";
 import tinyTools from "../src/index.ts";
 
 test("transcript keeps the full active branch across compaction, reload, and tree navigation", async (t) => {
@@ -137,6 +138,55 @@ test("a compaction appended at a turn boundary keeps the history once", async (t
   await prototype.handleEvent.call(interactive, { type: "entry_appended", entry: compaction });
   await prototype.handleEvent.call(interactive, { type: "entry_appended", entry: chained });
   assert.deepEqual(texts(), ["old request", "recent request", "boundary summary", "after summary"]);
+});
+
+test("usage stays out of chat live and on replay, while Pi still updates totals and warns about dropped reasoning", async (t) => {
+  initTheme();
+  tinyTools({
+    on(name: string, handler: (event?: unknown, ctx?: unknown) => void) {
+      if (name === "session_start") handler({}, { mode: "tui", ui: { setHiddenThinkingLabel() {} } });
+      if (name === "session_shutdown") t.after(() => handler());
+    },
+    registerCommand() {},
+    registerShortcut() {},
+  } as unknown as ExtensionAPI);
+
+  const sessionManager = SessionManager.inMemory();
+  const chatContainer = new Container();
+  let footerUpdates = 0;
+  const settingsManager = { getNotices: () => ({ cacheMisses: false, cacheWarming: true, compactionCosts: true, reasoningDrops: true }) };
+  const interactive = Object.assign(Object.create(InteractiveMode.prototype), {
+    isInitialized: true,
+    chatContainer,
+    runtimeHost: { session: { sessionManager, settingsManager } },
+    pendingTools: new Map(),
+    entriesRenderedByBoundaryCompaction: new Set(),
+    footer: { invalidate() { footerUpdates++; } },
+    programStatus: { handleEvent() {} },
+    ui: { requestRender() {} },
+  });
+  const usage = {
+    input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
+    cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3 },
+  };
+  for (const kind of ["cache_warm", "subagent"]) {
+    const entry = sessionManager.appendUsage(kind, "provider", "model", usage);
+    await interactive.handleEvent({ type: "entry_appended", entry });
+  }
+  assert.equal(footerUpdates, 2);
+  assert.equal(chatContainer.children.length, 0);
+  interactive.rebuildChatFromMessages();
+  assert.equal(chatContainer.children.length, 0);
+  assert.deepEqual(sessionManager.getBranch().map((entry) => entry.type === "usage" && entry.kind), ["cache_warm", "subagent"]);
+  assert.deepEqual(sessionManager.buildSessionContext().messages, []);
+  const stats = AgentSession.prototype.getSessionStats.call({ sessionManager, getContextUsage() {} } as unknown as AgentSession);
+  assert.equal(stats.tokens.total, 30);
+  assert.equal(stats.cost, 6);
+
+  interactive.maybeShowThinkingDropNotice({
+    diagnostics: [{ type: "openai_input_transformations", details: { transformations: [{ type: "reasoning", reason: "prefix_mismatch" }] } }],
+  });
+  assert.match(chatContainer.render(100).join("\n"), /OpenAI dropped 1 reasoning item: prefix_mismatch/);
 });
 
 test("/reload redraws the transcript once the reloaded extension has patched Pi", (t) => {

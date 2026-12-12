@@ -8,13 +8,19 @@ export type TraceRow = {
 
 const PREFIX_WIDTH = 3;
 
-export function messageText(component: unknown, type: "thinking" | "text"): string {
-  const message = (component as { lastMessage?: { content?: Array<Record<string, unknown>> } }).lastMessage;
-  return (message?.content ?? [])
-    .flatMap((part) => {
-      const text = part[type];
-      return part.type === type && typeof text === "string" && text.trim() ? [text.trim()] : [];
-    })
+function messageParts(component: unknown): Record<string, unknown>[] {
+  return (component as { lastMessage?: { content?: Record<string, unknown>[] } }).lastMessage?.content ?? [];
+}
+
+// Only the selected trace item needs its thinking blocks joined into a string.
+export function hasMessageText(component: unknown, type: "thinking" | "text"): boolean {
+  return messageParts(component).some((part) => part.type === type && typeof part[type] === "string" && part[type].trim());
+}
+
+export function thinkingText(component: unknown): string {
+  return messageParts(component)
+    .flatMap((part) => part.type === "thinking" && typeof part.thinking === "string" ? [part.thinking.trim()] : [])
+    .filter(Boolean)
     .join("\n\n");
 }
 

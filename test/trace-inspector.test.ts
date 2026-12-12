@@ -5,11 +5,12 @@ import {
   initTheme,
   InteractiveMode,
   ToolExecutionComponent,
+  UserMessageComponent,
   type ExtensionAPI,
   type ExtensionContext,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Container, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import { Container, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import tinyTools from "../src/index.ts";
 import { TraceInspector, type TraceItem } from "../src/trace-inspector.ts";
 
@@ -92,6 +93,51 @@ test("inspector steps through items with ←/→ and scrolls the current item wi
   inspector.handleInput("L");
   assert.match(inspector.render(40)[0]!, /trace 3\/3 · bash/);
   assert.equal(tui.renders, 14);
+});
+
+test("inspector handles Kitty CSI-u and xterm modifyOtherKeys navigation", () => {
+  const items = [tool("first", numbered(10)), tool("second", []), tool("last", [])];
+  const inspector = new TraceInspector(() => items, theme, fakeTui(5), () => {});
+  inspector.render(40);
+  inspector.handleInput("\x1b[104;2u"); // Shift+H without an alternate codepoint
+  assert.match(inspector.render(40)[0]!, /trace 1\/3/);
+  inspector.handleInput("\x1b[106u"); // j
+  assert.match(inspector.render(40)[1]!, /^line 1/);
+  inspector.handleInput("\x1b[27;2;71~"); // G
+  assert.match(inspector.render(40)[1]!, /^line 7/);
+  inspector.handleInput("\x1b[27;1;108~"); // l
+  assert.match(inspector.render(40)[0]!, /trace 2\/3/);
+  inspector.handleInput("\x1b[108:76;2u"); // Shift+L
+  assert.match(inspector.render(40)[0]!, /trace 3\/3/);
+});
+
+test("inspector uses Pi's prompt jumps, selection keys and remapped expansion toggles", () => {
+  const bindings = new KeybindingsManager({
+    ...TUI_KEYBINDINGS,
+    "app.tools.expand": { defaultKeys: "ctrl+o" },
+    "app.thinking.toggle": { defaultKeys: "ctrl+t" },
+  }, { "app.tools.expand": "ctrl+r", "tui.select.down": "d", "tui.altScreen.nextPrompt": "n" });
+  const prompt = (text: string): TraceItem => ({ component: new UserMessageComponent(text), row: { name: "user", color: "text" } });
+  const items = [prompt("first"), tool("user", []), prompt("second"), tool("bash", numbered(8))];
+  let closed = 0;
+  const inspector = new TraceInspector(() => items, theme, fakeTui(6), () => { closed++; }, bindings);
+  inspector.render(40);
+  inspector.handleInput("d");
+  assert.match(inspector.render(40)[1]!, /^line 1/);
+  inspector.handleInput("\x1b[1;6A");
+  assert.match(inspector.render(40).join("\n"), /second/);
+  inspector.handleInput("\x1b[1;6A");
+  assert.match(inspector.render(40).join("\n"), /first/);
+  inspector.handleInput("n");
+  assert.match(inspector.render(40).join("\n"), /second/);
+  inspector.handleInput("n");
+  assert.match(inspector.render(40)[0]!, /trace 3\/4/);
+  inspector.handleInput("\x0f");
+  assert.equal(closed, 0);
+  inspector.handleInput("\x12");
+  assert.equal(closed, 1);
+  inspector.handleInput("\x14");
+  assert.equal(closed, 2);
 });
 
 test("inspector follows new items and tails growing output", () => {

@@ -1,6 +1,6 @@
-import { getMarkdownTheme, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
-import { Markdown, matchesKey, Text, truncateToWidth, visibleWidth, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
-import { formatTime, messageText, stripTerminalSequences, type TraceRow } from "./format.ts";
+import { getMarkdownTheme, UserMessageComponent, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { getKeybindings, Markdown, matchesKey, Text, truncateToWidth, visibleWidth, type Component, type KeybindingsManager, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { formatTime, stripTerminalSequences, thinkingText, type TraceRow } from "./format.ts";
 
 export type TraceItem = { component: Component; row: TraceRow; time?: number; model?: string };
 
@@ -16,6 +16,7 @@ export class TraceInspector implements Component {
   private readonly theme: Theme;
   private readonly tui: TUI;
   private readonly done: () => void;
+  private readonly keybindings: KeybindingsManager;
   private readonly thinking: Markdown;
   private thinkingSource = "";
   private selected: Component | undefined;
@@ -24,31 +25,39 @@ export class TraceInspector implements Component {
   private scroll = 0;
   private pinned = false;
 
-  constructor(items: () => TraceItem[], theme: Theme, tui: TUI, done: () => void) {
+  constructor(items: () => TraceItem[], theme: Theme, tui: TUI, done: () => void, keybindings = getKeybindings()) {
     this.items = items;
     this.theme = theme;
     this.tui = tui;
     this.done = done;
+    this.keybindings = keybindings;
     this.thinking = new Markdown("", 1, 0, getMarkdownTheme(), { color: (text) => theme.fg("thinkingText", text), italic: true });
   }
 
   handleInput(data: string): void {
-    if ((["escape", "ctrl+c", "alt+t", "ctrl+o", "ctrl+t"] as const).some((key) => matchesKey(data, key))) {
+    const bindings = this.keybindings;
+    if (matchesKey(data, "escape") || matchesKey(data, "alt+t") || bindings.matches(data, "tui.select.cancel") ||
+        bindings.matches(data, "app.tools.expand") || bindings.matches(data, "app.thinking.toggle")) {
       this.done();
       return;
     }
-    const items = this.items();
-    const index = items.findIndex((item) => item.component === this.selected);
-    if (data === "l" || matchesKey(data, "right")) this.select(items, index + 1);
-    else if (data === "h" || matchesKey(data, "left")) this.select(items, index - 1);
-    else if (data === "L") this.select(items, items.length - 1);
-    else if (data === "H") this.select(items, 0);
-    else if (data === "j" || matchesKey(data, "down")) this.scrollBy(1);
-    else if (data === "k" || matchesKey(data, "up")) this.scrollBy(-1);
-    else if (matchesKey(data, "pageDown") || matchesKey(data, "ctrl+d")) this.scrollBy(this.bodyHeight());
-    else if (matchesKey(data, "pageUp") || matchesKey(data, "ctrl+u")) this.scrollBy(-this.bodyHeight());
-    else if (data === "g" || matchesKey(data, "home")) this.scrollBy(-this.scroll);
-    else if (data === "G" || matchesKey(data, "end")) this.pinned = true;
+    if (matchesKey(data, "j") || bindings.matches(data, "tui.select.down")) this.scrollBy(1);
+    else if (matchesKey(data, "k") || bindings.matches(data, "tui.select.up")) this.scrollBy(-1);
+    else if (bindings.matches(data, "tui.select.pageDown") || matchesKey(data, "ctrl+d")) this.scrollBy(this.bodyHeight());
+    else if (bindings.matches(data, "tui.select.pageUp") || matchesKey(data, "ctrl+u")) this.scrollBy(-this.bodyHeight());
+    else if (matchesKey(data, "g") || matchesKey(data, "home")) this.scrollBy(-this.scroll);
+    else if (matchesKey(data, "shift+g") || matchesKey(data, "end")) this.pinned = true;
+    else {
+      const items = this.items();
+      const index = items.findIndex((item) => item.component === this.selected);
+      if (matchesKey(data, "l") || matchesKey(data, "right")) this.select(items, index + 1);
+      else if (matchesKey(data, "h") || matchesKey(data, "left")) this.select(items, index - 1);
+      else if (matchesKey(data, "shift+l")) this.select(items, items.length - 1);
+      else if (matchesKey(data, "shift+h")) this.select(items, 0);
+      else if (bindings.matches(data, "tui.altScreen.previousPrompt")) this.jumpToPrompt(items, index, -1);
+      else if (bindings.matches(data, "tui.altScreen.nextPrompt")) this.jumpToPrompt(items, index, 1);
+      else return;
+    }
     this.tui.requestRender();
   }
 
@@ -100,13 +109,22 @@ export class TraceInspector implements Component {
     this.pinned = false;
   }
 
+  private jumpToPrompt(items: TraceItem[], index: number, direction: number): void {
+    for (let i = index + direction; i >= 0 && i < items.length; i += direction) {
+      if (items[i]!.component instanceof UserMessageComponent) {
+        this.select(items, i);
+        break;
+      }
+    }
+  }
+
   private scrollBy(lines: number): void {
     this.scroll = Math.max(0, this.scroll + lines);
     this.pinned = false;
   }
 
   private renderItem(component: Component, width: number): readonly string[] {
-    const thinking = messageText(component, "thinking");
+    const thinking = thinkingText(component);
     if (!thinking) return component.render(width);
     if (thinking !== this.thinkingSource) {
       this.thinkingSource = thinking;
@@ -130,7 +148,7 @@ export class TraceInspector implements Component {
 export async function showTraceInspector(ctx: ExtensionContext, items: () => TraceItem[]): Promise<void> {
   if (ctx.mode !== "tui") return;
   const system: TraceItem = { component: new Text(ctx.getSystemPrompt(), 1, 1), row: { name: "system prompt", color: "text" } };
-  await ctx.ui.custom<void>((tui, theme, _keybindings, done) => new TraceInspector(() => [system, ...items()], theme, tui, done), {
+  await ctx.ui.custom<void>((tui, theme, keybindings, done) => new TraceInspector(() => [system, ...items()], theme, tui, done, keybindings), {
     overlay: true,
     overlayOptions: { width: "100%", maxHeight: "100%" },
   });
