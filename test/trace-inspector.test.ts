@@ -5,7 +5,7 @@ import {
   UserMessageComponent,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import { KeybindingsManager, Text, TUI_KEYBINDINGS, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import { createTui } from "./tui.ts";
 import { TraceInspector, type TraceItem } from "../src/trace-inspector.ts";
 
@@ -205,6 +205,24 @@ test("Pi dispatches default and remapped toggles to the inspector without modify
   toggle("\x19");
   assert.deepEqual(settingsManager.getSettings(), before);
   assert.ok(!mode.toolOutputExpanded);
+});
+
+test("/trace shows a custom entry's own time live and after replay", async (t) => {
+  const { mode, load, overlays, sessionManager } = createTui();
+  const { trace, shutdown } = load();
+  t.after(shutdown);
+  mode.session.extensionRunner.getEntryRenderer = () => () => new Text("build finished");
+  sessionManager.appendMessage({ role: "user", content: "build", timestamp: new Date(2020, 0, 2, 9, 5).getTime() });
+  mode.renderInitialMessages();
+  const entry = sessionManager.getEntry(sessionManager.appendCustomEntry("status"))!;
+  entry.timestamp = new Date(2020, 0, 2, 9, 12).toISOString();
+  await mode.handleEvent({ type: "entry_appended", entry });
+  await trace();
+
+  const title = () => overlays[0]!.render(60)[0]!;
+  assert.match(title(), /status · 2 Jan 09:12/);
+  mode.rebuildChatFromMessages();
+  assert.match(title(), /status · 2 Jan 09:12/);
 });
 
 test("/trace follows live Pi messages and steps through the prompt, thinking, tools and replies", async (t) => {

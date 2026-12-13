@@ -6,6 +6,7 @@ import {
   ToolExecutionComponent,
   UserMessageComponent,
   type CustomEditor,
+  type CustomEntry,
   type ExtensionAPI,
   type ExtensionContext,
   type MessageStartEvent,
@@ -71,6 +72,11 @@ function assistant(component: Component): Extract<MessageStartEvent["message"], 
   return component instanceof AssistantMessageComponent ? component["lastMessage"] : undefined;
 }
 
+function customEntry(component: Component): CustomEntry | undefined {
+  const entry = (component as { entry?: SessionEntry }).entry;
+  return entry?.type === "custom" ? entry : undefined;
+}
+
 function traceRow(component: Component): TraceRow | undefined {
   if (component instanceof ToolExecutionComponent) {
     if (component["hideComponent"]) return undefined;
@@ -94,18 +100,19 @@ function traceRow(component: Component): TraceRow | undefined {
       color: status === "running" ? "accent" : status === "complete" ? "success" : "error",
     };
   }
-  const entry = (component as { entry?: SessionEntry }).entry;
   const name = component instanceof SkillInvocationMessageComponent ? component["skillBlock"].name
-    : entry?.type === "custom" ? entry.customType : metadata.get(component)?.label;
+    : customEntry(component)?.customType ?? metadata.get(component)?.label;
   return name === undefined ? undefined : { name, color: "customMessageLabel" };
 }
 
 function traceItems(chat: Container): TraceItem[] {
-  let time: number | undefined;
+  let messageTime: number | undefined;
   return chat.children.flatMap((component): TraceItem[] => {
     const message = assistant(component);
-    // Tool calls, and anything else drawn without a message, take the time of the message before them.
-    time = metadata.get(component)?.time ?? message?.timestamp ?? time;
+    // Tool calls inherit their reply's time, not the time of an intervening custom entry.
+    messageTime = metadata.get(component)?.time ?? message?.timestamp ?? messageTime;
+    const entry = customEntry(component);
+    const time = entry ? Date.parse(entry.timestamp) : messageTime;
     if (component instanceof UserMessageComponent) return [{ component, row: { name: "user", color: "text" }, time }];
     const row = traceRow(component);
     const items: TraceItem[] = row ? [{ component, row, time, model: message?.model, thinking: message?.content }] : [];
