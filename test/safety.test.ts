@@ -55,7 +55,7 @@ test("missing private UI methods or layout leave normal chat and shortcuts untou
   for (const missing of [
     "setHiddenThinkingLabel", "addMessageToChat", "renderSessionEntries", "rebuildChatFromMessages",
     "addCacheMissNotice", "addCacheWarmingUsage", "addCompactionCostNotice",
-    "chatContainer", "documentContainer", "defaultEditor", "editor", "chat slot",
+    "chatContainer", "documentContainer", "defaultEditor", "editor", "hiddenThinkingLabel", "chat slot",
   ]) {
     const { mode, document, editor, load } = createTui();
     if (missing === "chat slot") document.children.length = 0;
@@ -71,6 +71,27 @@ test("missing private UI methods or layout leave normal chat and shortcuts untou
     } finally {
       shutdown();
     }
+  }
+});
+
+test("a failed hook install or reload rolls back the chat, actions, label and earlier hooks", () => {
+  for (const failure of ["install", "reload"]) {
+    const { chat, document, editor, mode, load } = createTui();
+    mode.setHiddenThinkingLabel("previous");
+    chat.addChild(new Text("native chat", 0, 0));
+    if (failure === "install") {
+      Object.defineProperty(mode, "addMessageToChat", { value: mode.addMessageToChat, writable: false });
+    } else {
+      mode.rebuildChatFromMessages = () => { chat.clear(); throw new Error("render failed"); };
+    }
+    const actions = new Map(editor.actionHandlers);
+    const old = Object.getOwnPropertyDescriptors(mode);
+    const { shutdown } = load("reload");
+    assert.deepEqual(document.children, [chat]);
+    assert.match(document.render(80).join(""), /native chat/);
+    assert.deepEqual(editor.actionHandlers, actions);
+    assert.deepEqual(Object.getOwnPropertyDescriptors(mode), old);
+    shutdown();
   }
 });
 
@@ -127,6 +148,7 @@ test("only the active document changes; shutdown restores its chat, actions and 
   const actions = new Map(editor.actionHandlers);
   const methods = () => [mode.renderSessionEntries, mode.addMessageToChat, mode.addCacheMissNotice, mode.addCacheWarmingUsage, mode.addCompactionCostNotice];
   const originals = methods();
+  mode.setHiddenThinkingLabel("previous");
   const { shutdown } = load();
   t.after(shutdown);
   assert.deepEqual(prototypes(), before);
@@ -154,6 +176,7 @@ test("only the active document changes; shutdown restores its chat, actions and 
   assert.match(other.document.render(80).join("\n"), /other thinking[\s\S]*Cache miss/);
 
   shutdown();
+  assert.equal(mode.hiddenThinkingLabel, "previous");
   assert.deepEqual(methods(), originals);
   assert.deepEqual(editor.actionHandlers, actions);
   assert.deepEqual(document.children, [chat]);

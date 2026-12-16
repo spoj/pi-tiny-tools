@@ -22,6 +22,7 @@ export function createTui(theme = { fg: (_color: string, text: string) => text }
   const extensionRunner = { getMessageRenderer: () => undefined, getEntryRenderer: () => undefined };
   const mode = Object.assign(Object.create(InteractiveMode.prototype), {
     isInitialized: true, chatContainer: chat, documentContainer: document, ui, defaultEditor: editor, editor,
+    defaultHiddenThinkingLabel: "Thinking...", hiddenThinkingLabel: "Thinking...",
     runtimeHost: { session: { sessionManager, settingsManager, extensionRunner } },
     pendingTools: new Map(), entriesRenderedByBoundaryCompaction: new Set(),
     footer: { invalidate() {} }, programStatus: { handleEvent() {} },

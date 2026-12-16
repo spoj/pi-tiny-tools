@@ -22,6 +22,7 @@ type Interactive = {
   documentContainer: Container;
   defaultEditor: CustomEditor;
   editor: Partial<CustomEditor>;
+  hiddenThinkingLabel: string;
   setHiddenThinkingLabel(label: string): void;
   addMessageToChat(message: MessageStartEvent["message"], options?: unknown): void;
   renderSessionEntries(entries: SessionEntry[], options?: unknown): void;
@@ -51,13 +52,10 @@ function interactiveMode(ctx: ExtensionContext): Interactive | undefined {
   try {
     const ui = ctx.ui;
     if (typeof ui?.setHiddenThinkingLabel !== "function") return undefined;
-    restore = patchMethod(prototype, "setHiddenThinkingLabel", (set) => function (this: Interactive, label) {
-      if (!canAttach(this)) return; // Never blank out the native label when falling back.
-      set.call(this, label);
-      mode = this;
-    });
+    // Capture only. Apply our label after the private layout has been checked.
+    restore = patchMethod(prototype, "setHiddenThinkingLabel", () => function (this: Interactive) { mode = this; });
     ui.setHiddenThinkingLabel("");
-    return mode;
+    return mode && canAttach(mode) ? mode : undefined;
   } catch {
     return undefined;
   } finally {
@@ -75,7 +73,7 @@ function canAttach(mode: Interactive): boolean {
     if (target.actionHandlers && typeof target.actionHandlers.get !== "function") return false;
     if (target.onAction && typeof target.onAction !== "function") return false;
   }
-  return requiredMethods.every((name) => typeof mode[name] === "function");
+  return typeof mode.hiddenThinkingLabel === "string" && requiredMethods.every((name) => typeof mode[name] === "function");
 }
 
 function patchMethod<T extends object, K extends keyof T>(
@@ -222,10 +220,15 @@ export default function tinyTools(pi: ExtensionAPI): void {
   pi.registerShortcut("alt+t", { description: "Toggle the trace inspector", handler: inspect });
 
   const cleanup: (() => void)[] = [];
-  pi.on("session_start", (event, ctx) => {
-    if (ctx.mode !== "tui") return;
-    const mode = interactiveMode(ctx);
-    if (!mode) return;
+  const detach = () => {
+    chat = undefined;
+    for (const restore of cleanup.splice(0).reverse()) {
+      // A changed Pi hook must not prevent restoration of the remaining native UI.
+      try { restore(); } catch { /* best effort during teardown */ }
+    }
+  };
+
+  function attach(ctx: ExtensionContext, mode: Interactive) {
     const { chatContainer, documentContainer, defaultEditor, editor } = mode;
     const { theme } = ctx.ui;
     const index = documentContainer.children.indexOf(chatContainer);
@@ -257,10 +260,10 @@ export default function tinyTools(pi: ExtensionAPI): void {
       for (const action of ["app.tools.expand", "app.thinking.toggle"] as const) {
         const original = target.actionHandlers?.get(action);
         if (!original || !target.onAction) continue;
-        target.onAction(action, open);
         cleanup.push(() => {
           if (target.actionHandlers?.get(action) === open) target.onAction?.(action, original);
         });
+        target.onAction(action, open);
       }
     }
 
@@ -279,6 +282,8 @@ export default function tinyTools(pi: ExtensionAPI): void {
           render.call(mode, entries, options);
         }
       }),
+    );
+    cleanup.push(
       patchMethod(mode, "addMessageToChat", (add) => (message, options) => {
         const start = chatContainer.children.length;
         add.call(mode, message.role === "custom" ? { ...message, display: true } : message, options);
@@ -294,12 +299,26 @@ export default function tinyTools(pi: ExtensionAPI): void {
     for (const name of ["addCacheMissNotice", "addCacheWarmingUsage", "addCompactionCostNotice"] as const) {
       cleanup.push(patchMethod(mode, name, () => () => {}));
     }
-    // Pi draws before binding extensions on /reload and session replacement.
-    if (event.reason !== "startup") mode.rebuildChatFromMessages();
-  });
+    const label = mode.hiddenThinkingLabel;
+    cleanup.push(() => {
+      if (mode.hiddenThinkingLabel === "") mode.setHiddenThinkingLabel(label);
+    });
+    mode.setHiddenThinkingLabel("");
+  }
 
-  pi.on("session_shutdown", () => {
-    for (const restore of cleanup.splice(0).reverse()) restore();
-    chat = undefined;
+  pi.on("session_start", (event, ctx) => {
+    if (ctx.mode !== "tui") return;
+    const mode = interactiveMode(ctx);
+    if (!mode) return;
+    // On /reload Pi has already drawn chat. Its rebuild clears the container before rendering.
+    const previous = mode.chatContainer.children.slice();
+    try {
+      attach(ctx, mode);
+      if (event.reason !== "startup") mode.rebuildChatFromMessages();
+    } catch {
+      mode.chatContainer.children = previous;
+      detach();
+    }
   });
+  pi.on("session_shutdown", detach);
 }

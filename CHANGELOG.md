@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.2]
+
+- Restore chat, shortcuts and earlier hooks if UI setup or replay fails. Restore the previous thinking label when detaching.
+
 ## [0.2.1]
 
 - Leave native chat and editor shortcuts in place if Pi's private UI hooks or layout are unavailable.
