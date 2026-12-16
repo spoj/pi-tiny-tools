@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.1]
+
+- Leave native chat and editor shortcuts in place if Pi's private UI hooks or layout are unavailable.
+- Show custom entries' own timestamps in `/trace`. Verify compact and expanded rendering with Pi's codemode renderer.
+
 ## [0.2.0]
 
 - Render compact rows only in the active chat. Leave other containers and sessions alone, including across reloads.

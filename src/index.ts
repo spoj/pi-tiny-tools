@@ -13,7 +13,7 @@ import {
   type SessionEntry,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Spacer, type Component, type Container } from "@earendil-works/pi-tui";
+import { Container, Spacer, type Component } from "@earendil-works/pi-tui";
 import { renderTraceGroup, type TraceRow } from "./format.ts";
 import { showTraceInspector, type TraceItem } from "./trace-inspector.ts";
 
@@ -31,21 +31,51 @@ type Interactive = {
   addCompactionCostNotice(): void;
 };
 
+const requiredMethods = [
+  "setHiddenThinkingLabel",
+  "addMessageToChat",
+  "renderSessionEntries",
+  "rebuildChatFromMessages",
+  "addCacheMissNotice",
+  "addCacheWarmingUsage",
+  "addCompactionCostNotice",
+] as const;
+
 // Pi doesn't expose the chat. Capture this UI's receiver during one synchronous call,
 // including on /reload when Pi has already drawn the session. Never leave a prototype patched.
 function interactiveMode(ctx: ExtensionContext): Interactive | undefined {
   const prototype = InteractiveMode.prototype as unknown as Interactive;
+  if (typeof prototype.setHiddenThinkingLabel !== "function") return undefined;
   let mode: Interactive | undefined;
-  const restore = patchMethod(prototype, "setHiddenThinkingLabel", (set) => function (this: Interactive, label) {
-    mode = this;
-    set.call(this, label);
-  });
+  let restore: (() => void) | undefined;
   try {
-    ctx.ui.setHiddenThinkingLabel("");
+    const ui = ctx.ui;
+    if (typeof ui?.setHiddenThinkingLabel !== "function") return undefined;
+    restore = patchMethod(prototype, "setHiddenThinkingLabel", (set) => function (this: Interactive, label) {
+      if (!canAttach(this)) return; // Never blank out the native label when falling back.
+      set.call(this, label);
+      mode = this;
+    });
+    ui.setHiddenThinkingLabel("");
     return mode;
+  } catch {
+    return undefined;
   } finally {
-    restore();
+    restore?.();
   }
+}
+
+function canAttach(mode: Interactive): boolean {
+  const { chatContainer, documentContainer, defaultEditor, editor } = mode;
+  if (!(chatContainer instanceof Container) || !(documentContainer instanceof Container)) return false;
+  if (!Array.isArray(chatContainer.children) || !Array.isArray(documentContainer.children) ||
+      !documentContainer.children.includes(chatContainer)) return false;
+  for (const target of [defaultEditor, editor]) {
+    if (!target || typeof target !== "object") return false;
+    if (target.actionHandlers && typeof target.actionHandlers.get !== "function") return false;
+    if (target.onAction && typeof target.onAction !== "function") return false;
+  }
+  return requiredMethods.every((name) => typeof mode[name] === "function");
 }
 
 function patchMethod<T extends object, K extends keyof T>(
@@ -54,6 +84,7 @@ function patchMethod<T extends object, K extends keyof T>(
   wrap: (original: T[K]) => T[K],
 ): () => void {
   const original = target[key];
+  if (typeof original !== "function") return () => {};
   const hadOwn = Object.hasOwn(target, key);
   const replacement = wrap(original);
   target[key] = replacement;
@@ -198,7 +229,6 @@ export default function tinyTools(pi: ExtensionAPI): void {
     const { chatContainer, documentContainer, defaultEditor, editor } = mode;
     const { theme } = ctx.ui;
     const index = documentContainer.children.indexOf(chatContainer);
-    if (index < 0) return;
     chat = chatContainer;
 
     // Keep Pi's live components intact. A passive view has no mouse targets at the

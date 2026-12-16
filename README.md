@@ -42,7 +42,7 @@ The extension puts a compact view in the active TUI's chat slot. Pi keeps updati
 
 The view uses the full branch rather than the compacted model context, labels custom messages with their `customType`, and reuses unchanged rows and lines. The editor's tool and thinking actions open the inspector without changing settings.
 
-Tested with Pi 1.10.0. Pi doesn't expose the chat through its extension API. The extension briefly intercepts the hidden-thinking label call to find the active UI, then restores the prototype immediately. It still depends on private chat layout, component fields, and five methods on that UI instance (history, message display, and three billing notices). Pi updates may break those integrations.
+Tested with Pi 1.10.0. Pi doesn't expose the chat through its extension API. The extension briefly intercepts the hidden-thinking label call to find the active UI, then restores the prototype immediately. It still depends on private chat layout, component fields, and methods on that UI instance (history, message display, rebuilding, and three billing notices). If those hooks or the private layout are missing, it leaves Pi's normal chat and shortcuts untouched.
 
 This only changes what you see. Tool results and custom-message content sent to the model are unchanged.
 

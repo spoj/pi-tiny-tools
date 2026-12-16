@@ -6,6 +6,7 @@ import {
   CustomMessageComponent,
   InteractiveMode,
   ToolExecutionComponent,
+  createCodemodeExtension,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { Container, MouseRegion, Spacer, Text, type TuiMouseEvent } from "@earendil-works/pi-tui";
@@ -19,13 +20,103 @@ function click(y: number): TuiMouseEvent {
   return { type: "click", button: "left", x: 3, y, screenX: 3, screenY: y, width: 60, height: 10, shift: false, alt: false, ctrl: false };
 }
 
-test("a failed UI attachment leaves Pi's prototype and chat intact", () => {
-  const { load, ctx, chat, document } = createTui();
+test("a failed or missing receiver capture falls back to normal chat without leaving the prototype patched", () => {
+  const failed = createTui();
   const before = Object.getOwnPropertyDescriptors(InteractiveMode.prototype);
-  ctx.ui.setHiddenThinkingLabel = () => { throw new Error("UI unavailable"); };
-  assert.throws(() => load(), /UI unavailable/);
+  const failedActions = new Map(failed.editor.actionHandlers);
+  failed.ctx.ui.setHiddenThinkingLabel = () => { throw new Error("UI unavailable"); };
+  assert.doesNotThrow(() => failed.load().shutdown());
   assert.deepEqual(Object.getOwnPropertyDescriptors(InteractiveMode.prototype), before);
-  assert.deepEqual(document.children, [chat]);
+  assert.deepEqual(failed.document.children, [failed.chat]);
+  assert.deepEqual(failed.editor.actionHandlers, failedActions);
+
+  const missingUi = createTui();
+  missingUi.ctx.ui.setHiddenThinkingLabel = undefined as never;
+  assert.doesNotThrow(() => missingUi.load().shutdown());
+  assert.deepEqual(Object.getOwnPropertyDescriptors(InteractiveMode.prototype), before);
+  assert.deepEqual(missingUi.document.children, [missingUi.chat]);
+
+  const prototype = InteractiveMode.prototype as unknown as Record<string, unknown>;
+  const original = Object.getOwnPropertyDescriptor(prototype, "setHiddenThinkingLabel")!;
+  try {
+    delete prototype.setHiddenThinkingLabel;
+    const missingPrototype = createTui();
+    const actions = new Map(missingPrototype.editor.actionHandlers);
+    assert.doesNotThrow(() => missingPrototype.load().shutdown());
+    assert.equal(Object.hasOwn(prototype, "setHiddenThinkingLabel"), false);
+    assert.deepEqual(missingPrototype.document.children, [missingPrototype.chat]);
+    assert.deepEqual(missingPrototype.editor.actionHandlers, actions);
+  } finally {
+    Object.defineProperty(prototype, "setHiddenThinkingLabel", original);
+  }
+});
+
+test("missing private UI methods or layout leave normal chat and shortcuts untouched", () => {
+  for (const missing of [
+    "setHiddenThinkingLabel", "addMessageToChat", "renderSessionEntries", "rebuildChatFromMessages",
+    "addCacheMissNotice", "addCacheWarmingUsage", "addCompactionCostNotice",
+    "chatContainer", "documentContainer", "defaultEditor", "editor", "chat slot",
+  ]) {
+    const { mode, document, editor, load } = createTui();
+    if (missing === "chat slot") document.children.length = 0;
+    else mode[missing] = undefined;
+    const actions = new Map(editor.actionHandlers);
+    const children = [...document.children];
+    const native = Object.getOwnPropertyDescriptors(mode);
+    const { shutdown } = load();
+    try {
+      assert.deepEqual(document.children, children, missing);
+      assert.deepEqual(editor.actionHandlers, actions, missing);
+      assert.deepEqual(Object.getOwnPropertyDescriptors(mode), native, missing);
+    } finally {
+      shutdown();
+    }
+  }
+});
+
+test("real codemode rows stay compact while the inspector expands the codemode renderer", async (t) => {
+  const { mode, document, load, overlays } = createTui();
+  const { trace, shutdown } = load();
+  t.after(shutdown);
+  let codemode: unknown;
+  createCodemodeExtension()({
+    registerTool(definition: unknown) { codemode = definition; },
+    on() {},
+  } as unknown as ExtensionAPI);
+  assert.ok(codemode);
+  mode.getRegisteredToolDefinition = (name: string) => name === "codemode" ? codemode : undefined;
+
+  await mode.handleEvent({
+    type: "tool_execution_start",
+    toolCallId: "code-1",
+    toolName: "codemode",
+    args: { code: "const value = 40 + 2;\nreturn value;" },
+  });
+  await mode.handleEvent({
+    type: "tool_execution_update",
+    toolCallId: "code-1",
+    partialResult: { content: [], details: { calls: [] } },
+  });
+  assert.deepEqual(document.render(80), [" › codemode"]);
+  await mode.handleEvent({
+    type: "tool_execution_end",
+    toolCallId: "code-1",
+    result: {
+      content: [
+        { type: "text", text: "Script completed\nWall time 0.12 seconds\nOutput:\n" },
+        { type: "text", text: "42\n" },
+      ],
+      details: { calls: [{ id: "code-1/0", name: "bash", args: "{\"command\":\"echo hi\"}", status: "ok", durationMs: 12 }] },
+    },
+  });
+  assert.deepEqual(document.render(80), [" › codemode"]);
+  await trace();
+  const screen = stripTerminalSequences(overlays[0]!.render(120).join("\n"));
+  assert.match(screen, /^─ trace 2\/2 · codemode /);
+  assert.match(screen, /const value = 40 \+ 2/);
+  assert.match(screen, /bash/);
+  assert.match(screen, /42/);
+  assert.doesNotMatch(screen, /Script completed/);
 });
 
 test("only the active document changes; shutdown restores its chat, actions and notice writers", (t) => {
