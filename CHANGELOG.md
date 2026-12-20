@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.3]
+
+- Let Pi control cache miss, cache warming and compaction cost notices. They remain off by default in Pi 1.10. Compact chat and `/trace` no longer depend on Pi's three private notice methods.
+
 ## [0.2.2]
 
 - Restore chat, shortcuts and earlier hooks if UI setup or replay fails. Restore the previous thinking label when detaching.
