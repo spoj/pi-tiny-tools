@@ -66,7 +66,7 @@ test("a compaction appended at a turn boundary keeps the history once", async (t
   assert.deepEqual(texts(), ["old request", "recent request", "boundary summary", "after note"]);
 });
 
-test("usage stays out of chat live and on replay, while Pi still updates totals and warns about dropped reasoning", async (t) => {
+test("by default usage stays out of chat live and on replay without hiding totals or enabled reasoning warnings", async (t) => {
   const { load, mode, chat, sessionManager, settingsManager } = createTui();
   const before = structuredClone(settingsManager.getSettings());
   const notices = settingsManager.getNotices();
@@ -82,8 +82,6 @@ test("usage stays out of chat live and on replay, while Pi still updates totals 
     await mode.handleEvent({ type: "entry_appended", entry });
   }
   assert.equal(footerUpdates, 2);
-  mode.addCacheMissNotice({ missedTokens: 30_000, missedCost: 1 });
-  mode.addCompactionCostNotice({ kind: "compaction", usage });
   assert.equal(chat.children.length, 0);
   mode.rebuildChatFromMessages();
   assert.equal(chat.children.length, 0);
@@ -98,6 +96,30 @@ test("usage stays out of chat live and on replay, while Pi still updates totals 
   assert.match(chat.render(100).join("\n"), /OpenAI dropped 1 reasoning item: prefix_mismatch/);
   assert.deepEqual(settingsManager.getSettings(), before);
   assert.deepEqual(settingsManager.getNotices(), notices);
+});
+
+test("Pi notice settings control cache and compaction costs in compact chat", async (t) => {
+  const { load, mode, document, sessionManager, settingsManager } = createTui();
+  t.after(load().shutdown);
+  const usage = {
+    input: 30_000, output: 5, cacheRead: 1, cacheWrite: 0, totalTokens: 30_006,
+    cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3 },
+  };
+  const screen = () => stripTerminalSequences(document.render(100).join("\n"));
+  const warm = sessionManager.appendUsage("cache_warm", "provider", "model", usage);
+  sessionManager.appendMessage({
+    role: "assistant", content: [{ type: "text", text: "reply" }], provider: "provider",
+    api: "openai-completions", model: "model", timestamp: Date.now(), usage, stopReason: "stop",
+  });
+  sessionManager.appendCompaction("summary", null, usage.totalTokens, undefined, false, usage);
+  mode.rebuildChatFromMessages();
+  assert.doesNotMatch(screen(), /Cache warmed|Cache miss|tokens billed/);
+
+  for (const key of ["cacheWarming", "cacheMisses", "compactionCosts"] as const) settingsManager.setNotice(key, true);
+  await mode.handleEvent({ type: "entry_appended", entry: warm });
+  assert.match(screen(), /Cache warmed/);
+  mode.rebuildChatFromMessages();
+  assert.match(screen(), /Cache warmed[\s\S]*Cache miss[\s\S]*Compaction: .*tokens billed/);
 });
 
 test("/reload and /resume attach to the already drawn chat, even on first load", () => {

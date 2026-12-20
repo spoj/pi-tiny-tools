@@ -7,7 +7,7 @@ export function createTui(theme = { fg: (_color: string, text: string) => text }
   initTheme();
   const sessionManager = SessionManager.inMemory();
   const settingsManager = SettingsManager.inMemory({
-    notices: { cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: true },
+    notices: { reasoningDrops: true },
   });
   const chat = new Container();
   const document = new Container();

@@ -27,9 +27,6 @@ type Interactive = {
   addMessageToChat(message: MessageStartEvent["message"], options?: unknown): void;
   renderSessionEntries(entries: SessionEntry[], options?: unknown): void;
   rebuildChatFromMessages(): void;
-  addCacheMissNotice(): void;
-  addCacheWarmingUsage(): void;
-  addCompactionCostNotice(): void;
 };
 
 const requiredMethods = [
@@ -37,9 +34,6 @@ const requiredMethods = [
   "addMessageToChat",
   "renderSessionEntries",
   "rebuildChatFromMessages",
-  "addCacheMissNotice",
-  "addCacheWarmingUsage",
-  "addCompactionCostNotice",
 ] as const;
 
 // Pi doesn't expose the chat. Capture this UI's receiver during one synchronous call,
@@ -295,10 +289,6 @@ export default function tinyTools(pi: ExtensionAPI): void {
         }
       }),
     );
-    // Only silence the transcript writers, never Pi's settings or usage accounting.
-    for (const name of ["addCacheMissNotice", "addCacheWarmingUsage", "addCompactionCostNotice"] as const) {
-      cleanup.push(patchMethod(mode, name, () => () => {}));
-    }
     const label = mode.hiddenThinkingLabel;
     cleanup.push(() => {
       if (mode.hiddenThinkingLabel === "") mode.setHiddenThinkingLabel(label);

@@ -8,7 +8,7 @@ Your messages, assistant replies, and assistant errors stay visible as usual. Sc
 
 Thinking, tools, skills, custom messages and entries, `!` and `!!` shell commands, compactions, and branch summaries shrink to names. Their full content is still available in `/trace`.
 
-Cache misses, cache warming, and summary costs stay out of the transcript. Pi still counts usage, including `pi.appendUsage()` records from extensions, in the footer and `/session`. Warnings about dropped reasoning follow Pi's `notices.reasoningDrops` setting.
+Pi controls transcript notices. `notices.cacheMisses`, `notices.cacheWarming`, and `notices.compactionCosts` are off by default in Pi 1.10. Enable any of them to see those notices in compact chat. Usage totals in the footer and `/session` and warnings controlled by `notices.reasoningDrops` are unchanged.
 
 Names wrap onto indented lines when needed. Thinking keeps Pi's usual thinking color.
 
@@ -42,7 +42,7 @@ The extension puts a compact view in the active TUI's chat slot. Pi keeps updati
 
 The view uses the full branch rather than the compacted model context, labels custom messages with their `customType`, and reuses unchanged rows and lines. The editor's tool and thinking actions open the inspector without changing settings.
 
-Tested with Pi 1.10.0. Pi doesn't expose the chat through its extension API. The extension briefly intercepts the hidden-thinking label call to find the active UI, then restores the prototype immediately. It still depends on private chat layout, component fields, and methods on that UI instance (history, message display, rebuilding, and three billing notices). If those hooks or the private layout are missing, it leaves Pi's normal chat and shortcuts untouched.
+Tested with Pi 1.10.0. Pi doesn't expose the chat through its extension API. The extension briefly intercepts the hidden-thinking label call to find the active UI, then restores the prototype immediately. It still depends on private chat layout, component fields, and methods on that UI instance (history, message display, and rebuilding). If those hooks or the private layout are missing, it leaves Pi's normal chat and shortcuts untouched.
 
 This only changes what you see. Tool results and custom-message content sent to the model are unchanged.
 

@@ -54,7 +54,6 @@ test("a failed or missing receiver capture falls back to normal chat without lea
 test("missing private UI methods or layout leave normal chat and shortcuts untouched", () => {
   for (const missing of [
     "setHiddenThinkingLabel", "addMessageToChat", "renderSessionEntries", "rebuildChatFromMessages",
-    "addCacheMissNotice", "addCacheWarmingUsage", "addCompactionCostNotice",
     "chatContainer", "documentContainer", "defaultEditor", "editor", "hiddenThinkingLabel", "chat slot",
   ]) {
     const { mode, document, editor, load } = createTui();
@@ -72,6 +71,16 @@ test("missing private UI methods or layout leave normal chat and shortcuts untou
       shutdown();
     }
   }
+});
+
+test("compact chat does not require Pi's private notice writers", (t) => {
+  const { mode, load, document } = createTui();
+  for (const key of ["addCacheMissNotice", "addCacheWarmingUsage", "addCompactionCostNotice"]) {
+    mode[key] = undefined;
+  }
+  t.after(load().shutdown);
+  mode.addMessageToChat({ role: "custom", customType: "test", display: true, content: "body", timestamp: 1 });
+  assert.deepEqual(document.render(80), [" › test"]);
 });
 
 test("a failed hook install or reload rolls back the chat, actions, label and earlier hooks", () => {
@@ -140,13 +149,13 @@ test("real codemode rows stay compact while the inspector expands the codemode r
   assert.doesNotMatch(screen, /Script completed/);
 });
 
-test("only the active document changes; shutdown restores its chat, actions and notice writers", (t) => {
+test("only the active document changes; shutdown restores its chat, actions and hooks", (t) => {
   const { chat, document, mode, load, editor, sessionManager } = createTui();
   const prototypes = () => [Container, InteractiveMode, AssistantMessageComponent, ToolExecutionComponent, BashExecutionComponent]
     .map((ctor) => Object.getOwnPropertyDescriptors(ctor.prototype));
   const before = prototypes();
   const actions = new Map(editor.actionHandlers);
-  const methods = () => [mode.renderSessionEntries, mode.addMessageToChat, mode.addCacheMissNotice, mode.addCacheWarmingUsage, mode.addCompactionCostNotice];
+  const methods = () => [mode.renderSessionEntries, mode.addMessageToChat];
   const originals = methods();
   mode.setHiddenThinkingLabel("previous");
   const { shutdown } = load();
@@ -172,8 +181,7 @@ test("only the active document changes; shutdown restores its chat, actions and 
   other.mode.addMessageToChat(message);
   assert.equal(other.chat.children.length, 0);
   other.mode.addMessageToChat({ role: "assistant", content: [{ type: "thinking", thinking: "other thinking" }] });
-  other.mode.addCacheMissNotice({ missedTokens: 30_000, missedCost: 1 });
-  assert.match(other.document.render(80).join("\n"), /other thinking[\s\S]*Cache miss/);
+  assert.match(other.document.render(80).join("\n"), /other thinking/);
 
   shutdown();
   assert.equal(mode.hiddenThinkingLabel, "previous");
