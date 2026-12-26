@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.4]
 
 - Keep earlier messages visible immediately after live compaction on Pi 1.12.0. Replay the full branch through Pi without depending on where it draws compaction notices.
 
