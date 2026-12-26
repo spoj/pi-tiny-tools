@@ -11,6 +11,7 @@ import { TraceInspector, type TraceItem } from "../src/trace-inspector.ts";
 
 initTheme();
 const theme = { fg: (_color: string, text: string) => text } as unknown as Theme;
+const defaultBindings = new KeybindingsManager(TUI_KEYBINDINGS);
 
 function fakeTui(rows: number): TUI & { renders: number } {
   const tui = { terminal: { rows }, renders: 0, requestRender() { tui.renders++; } };
@@ -32,7 +33,7 @@ const numbered = (count: number) => Array.from({ length: count }, (_, index) => 
 
 test("inspector shows the newest item expanded, full screen, within its width", () => {
   const items = [tool("read", ["read one.ts"]), tool("bash", numbered(3))];
-  const inspector = new TraceInspector(() => items, theme, fakeTui(8), () => {});
+  const inspector = new TraceInspector(() => items, theme, fakeTui(8), () => {}, defaultBindings);
 
   const lines = inspector.render(40);
   assert.equal(lines.length, 8);
@@ -48,7 +49,7 @@ test("inspector shows the newest item expanded, full screen, within its width", 
 test("inspector steps through items with ←/→ and scrolls the current item with ↑/↓", () => {
   const tui = fakeTui(6);
   const items = [tool("read", numbered(10)), tool("edit", ["patched"]), tool("bash", ["done"])];
-  const inspector = new TraceInspector(() => items, theme, tui, () => {});
+  const inspector = new TraceInspector(() => items, theme, tui, () => {}, defaultBindings);
   inspector.render(40);
 
   inspector.handleInput("\x1b[D");
@@ -92,7 +93,7 @@ test("inspector steps through items with ←/→ and scrolls the current item wi
 
 test("inspector handles Kitty CSI-u and xterm modifyOtherKeys navigation", () => {
   const items = [tool("first", numbered(10)), tool("second", []), tool("last", [])];
-  const inspector = new TraceInspector(() => items, theme, fakeTui(5), () => {});
+  const inspector = new TraceInspector(() => items, theme, fakeTui(5), () => {}, defaultBindings);
   inspector.render(40);
   inspector.handleInput("\x1b[104;2u"); // Shift+H without an alternate codepoint
   assert.match(inspector.render(40)[0]!, /trace 1\/3/);
@@ -137,7 +138,7 @@ test("inspector uses Pi's prompt jumps, selection keys and remapped expansion to
 
 test("inspector follows new items and tails growing output", () => {
   const items = [tool("bash", ["one"])];
-  const inspector = new TraceInspector(() => items, theme, fakeTui(5), () => {});
+  const inspector = new TraceInspector(() => items, theme, fakeTui(5), () => {}, defaultBindings);
   inspector.render(40);
 
   items.push(tool("bash", ["start"]));
@@ -160,7 +161,7 @@ test("inspector renders thinking in Pi's thinking style and updates it live", ()
   const colors: string[] = [];
   const thinkingTheme = { fg: (color: string, text: string) => { colors.push(color); return text; } } as unknown as Theme;
   const item: TraceItem = { ...tool("think", ["the answer"]), thinking: [{ type: "thinking", thinking: "first idea" }] };
-  const inspector = new TraceInspector(() => [item], thinkingTheme, fakeTui(6), () => {});
+  const inspector = new TraceInspector(() => [item], thinkingTheme, fakeTui(6), () => {}, defaultBindings);
 
   let text = inspector.render(40).join("\n");
   assert.match(text, /first idea/);
@@ -176,7 +177,7 @@ test("inspector renders thinking in Pi's thinking style and updates it live", ()
 test("inspector closes on Escape, Ctrl+C, and Alt+T", () => {
   for (const key of ["\x1b", "\x03", "\x1bt"]) {
     let closed = false;
-    new TraceInspector(() => [tool("bash", [])], theme, fakeTui(5), () => { closed = true; }).handleInput(key);
+    new TraceInspector(() => [tool("bash", [])], theme, fakeTui(5), () => { closed = true; }, defaultBindings).handleInput(key);
     assert.equal(closed, true);
   }
 });

@@ -1,5 +1,5 @@
 import { getMarkdownTheme, UserMessageComponent, type AssistantMessageComponent, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
-import { getKeybindings, Markdown, matchesKey, Text, truncateToWidth, visibleWidth, type Component, type KeybindingsManager, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { Markdown, matchesKey, Text, truncateToWidth, visibleWidth, type Component, type KeybindingsManager, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { formatTime, stripTerminalSequences, type TraceRow } from "./format.ts";
 
 export type TraceItem = {
@@ -12,10 +12,8 @@ export type TraceItem = {
 
 type Expandable = { setExpanded?(expanded: boolean): void };
 
-function fit(text: string, width: number): string {
-  const clipped = truncateToWidth(text, width, "");
-  return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
-}
+export const traceShortcut = "alt+t";
+export const traceActions = ["app.tools.expand", "app.thinking.toggle"] as const;
 
 export class TraceInspector implements Component {
   private readonly items: () => TraceItem[];
@@ -31,7 +29,7 @@ export class TraceInspector implements Component {
   private scroll = 0;
   private pinned = false;
 
-  constructor(items: () => TraceItem[], theme: Theme, tui: TUI, done: () => void, keybindings = getKeybindings()) {
+  constructor(items: () => TraceItem[], theme: Theme, tui: TUI, done: () => void, keybindings: KeybindingsManager) {
     this.items = items;
     this.theme = theme;
     this.tui = tui;
@@ -42,8 +40,8 @@ export class TraceInspector implements Component {
 
   handleInput(data: string): void {
     const bindings = this.keybindings;
-    if (matchesKey(data, "escape") || matchesKey(data, "alt+t") || bindings.matches(data, "tui.select.cancel") ||
-        bindings.matches(data, "app.tools.expand") || bindings.matches(data, "app.thinking.toggle")) {
+    if (matchesKey(data, "escape") || matchesKey(data, traceShortcut) || bindings.matches(data, "tui.select.cancel") ||
+        traceActions.some((action) => bindings.matches(data, action))) {
       this.done();
       return;
     }
@@ -98,7 +96,7 @@ export class TraceInspector implements Component {
     const position = maxScroll > 0 ? `${this.scroll + 1}–${this.scroll + height} of ${content.length}` : "";
     return [
       this.rule(title, position, width),
-      ...Array.from({ length: height }, (_, row) => fit(content[this.scroll + row] ?? "", width)),
+      ...Array.from({ length: height }, (_, row) => truncateToWidth(content[this.scroll + row] ?? "", width, "", true)),
       this.rule(this.theme.fg("dim", "←/→ item · H/L first/last · ↑/↓ scroll · g/G top/bottom · Esc close"), "", width),
     ];
   }
@@ -150,7 +148,7 @@ export class TraceInspector implements Component {
     const border = (text: string) => this.theme.fg("border", text);
     const tail = right ? ` ${this.theme.fg("dim", right)} ${border("─")}` : border("─");
     const fill = width - visibleWidth(left) - visibleWidth(tail) - 3;
-    return fit(`${border("─")} ${left} ${border("─".repeat(Math.max(0, fill)))}${tail}`, width);
+    return truncateToWidth(`${border("─")} ${left} ${border("─".repeat(Math.max(0, fill)))}${tail}`, width, "", true);
   }
 
   private bodyHeight(): number {

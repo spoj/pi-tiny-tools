@@ -14,60 +14,21 @@ export function formatTime(time: number, now = new Date()): string {
   return date.toDateString() === now.toDateString() ? clock : `${date.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${clock}`;
 }
 
+// Pi's visible-text helper recognizes display escapes, not the full range of
+// terminal controls that can occur in untrusted labels. Consume each sequence
+// before styling; keep tabs and newlines for the wrapping pass.
+const terminalSequences = new RegExp([
+  // Control strings (OSC, DCS, SOS, PM, APC), including unterminated ones.
+  /(?:\x1b[\]PX^_]|\x90|\x98|[\x9d-\x9f])[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/,
+  // Control Sequence Introducer: parameters, intermediates, optional final byte.
+  /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?/,
+  // Other escape commands (e.g. ESC c) and single-byte controls except TAB/LF.
+  /\x1b[ -/]*[0-~]?/,
+  /[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f-\x9f]/,
+].map((pattern) => pattern.source).join("|"), "g");
+
 export function stripTerminalSequences(text: string): string {
-  let output = "";
-  let start = 0;
-
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    const isEscape = text[index] === "\x1b";
-    const isC0 = code < 0x20 || code === 0x7f;
-    const isC1 = code >= 0x80 && code <= 0x9f;
-    if (!isEscape && !isC0 && !isC1) continue;
-    if (!isEscape && isC0) {
-      output += text.slice(start, index);
-      if (code === 0x09 || code === 0x0a) output += text[index];
-      start = index + 1;
-      continue;
-    }
-
-    output += text.slice(start, index);
-    let end = index + 1;
-    const next = text[index + 1];
-    const stringStart = isEscape
-      ? next === "]" || next === "P" || next === "^" || next === "_" || next === "X"
-      : code === 0x9d || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f;
-    if (stringStart) {
-      let cursor = index + (isEscape ? 2 : 1);
-      while (cursor < text.length) {
-        if (text[cursor] === "\x07" || text.charCodeAt(cursor) === 0x9c) {
-          cursor++;
-          break;
-        }
-        if (text[cursor] === "\x1b" && text[cursor + 1] === "\\") {
-          cursor += 2;
-          break;
-        }
-        cursor++;
-      }
-      end = cursor;
-    } else if ((isEscape && next === "[") || code === 0x9b) {
-      let cursor = index + (isEscape ? 2 : 1);
-      while (cursor < text.length && /[\x30-\x3f]/.test(text[cursor]!)) cursor++;
-      while (cursor < text.length && /[\x20-\x2f]/.test(text[cursor]!)) cursor++;
-      if (cursor < text.length && /[\x40-\x7e]/.test(text[cursor]!)) cursor++;
-      end = cursor;
-    } else if (isEscape) {
-      let cursor = index + 1;
-      while (cursor < text.length && /[\x20-\x2f]/.test(text[cursor]!)) cursor++;
-      if (cursor < text.length && /[\x30-\x7e]/.test(text[cursor]!)) cursor++;
-      end = cursor;
-    }
-    start = end;
-    index = end - 1;
-  }
-
-  return output + text.slice(start);
+  return text.replace(terminalSequences, "");
 }
 
 function prefix(theme?: Theme): string {

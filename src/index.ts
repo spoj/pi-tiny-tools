@@ -15,7 +15,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, type Component } from "@earendil-works/pi-tui";
 import { renderTraceGroup, type TraceRow } from "./format.ts";
-import { showTraceInspector, type TraceItem } from "./trace-inspector.ts";
+import { showTraceInspector, traceActions, traceShortcut, type TraceItem } from "./trace-inspector.ts";
 
 type Interactive = {
   chatContainer: Container;
@@ -205,7 +205,7 @@ export default function tinyTools(pi: ExtensionAPI): void {
     description: "Step through the transcript with minimized items expanded",
     handler: (_args, ctx) => inspect(ctx),
   });
-  pi.registerShortcut("alt+t", { description: "Toggle the trace inspector", handler: inspect });
+  pi.registerShortcut(traceShortcut, { description: "Toggle the trace inspector", handler: inspect });
 
   const cleanup: (() => void)[] = [];
   const detach = () => {
@@ -245,7 +245,7 @@ export default function tinyTools(pi: ExtensionAPI): void {
     // conflicts and remaps still go through the editor. Later editors inherit them.
     const open = () => void inspect(ctx);
     for (const target of new Set([defaultEditor, editor])) {
-      for (const action of ["app.tools.expand", "app.thinking.toggle"] as const) {
+      for (const action of traceActions) {
         const original = target.actionHandlers?.get(action);
         if (!original || !target.onAction) continue;
         cleanup.push(() => {
