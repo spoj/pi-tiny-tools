@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Keep earlier messages visible immediately after live compaction on Pi 1.12.0. Replay the full branch through Pi without depending on where it draws compaction notices.
+
 ## [0.2.3]
 
 - Let Pi control cache miss, cache warming and compaction cost notices. They remain off by default in Pi 1.10. Compact chat and `/trace` no longer depend on Pi's three private notice methods.

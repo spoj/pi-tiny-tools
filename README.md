@@ -4,7 +4,7 @@ A small [Pi](https://github.com/earendil-works/pi) extension that shows tool cal
 
 ![Pi running in Termux, with bash, write, read, and edit calls shown as compact colored names](assets/screenshot.jpg)
 
-Your messages, assistant replies, and assistant errors stay visible as usual. Scrollback keeps the full current branch, including messages from before compaction, even after reloading the session.
+Your messages, assistant replies, and assistant errors stay visible as usual. Scrollback keeps the full current branch immediately after compaction and after reloading the session.
 
 Thinking, tools, skills, custom messages and entries, `!` and `!!` shell commands, compactions, and branch summaries shrink to names. Their full content is still available in `/trace`.
 
@@ -40,9 +40,9 @@ pi -e .
 
 The extension puts a compact view in the active TUI's chat slot. Pi keeps updating the original components for built-in, extension, and MCP tools. The inspector draws those same components, so custom renderers and streaming updates still work. Other containers and in-process sessions are untouched. In fullscreen mode, clicks on compact rows don't reach hidden items.
 
-The view uses the full branch rather than the compacted model context, labels custom messages with their `customType`, and reuses unchanged rows and lines. The editor's tool and thinking actions open the inspector without changing settings.
+On a full transcript replay, Pi renders the active branch instead of the compacted model context. Live compaction can draw the retained context first; the extension then asks Pi to replay the full branch once. The view labels custom messages with their `customType` and reuses unchanged rows and lines. The editor's tool and thinking actions open the inspector without changing settings.
 
-Tested with Pi 1.10.0. Pi doesn't expose the chat through its extension API. The extension briefly intercepts the hidden-thinking label call to find the active UI, then restores the prototype immediately. It still depends on private chat layout, component fields, and methods on that UI instance (history, message display, and rebuilding). If those hooks or the private layout are missing, it leaves Pi's normal chat and shortcuts untouched.
+Tested with Pi 1.10.0 and 1.12.0. Pi doesn't expose the chat through its extension API. The extension briefly intercepts the hidden-thinking label call to find the active UI, then restores the prototype. It depends on private chat layout, component fields and the active UI's message and replay methods. If it can't attach or rebuild, it falls back to Pi's normal chat and editor shortcuts.
 
 This only changes what you see. Tool results and custom-message content sent to the model are unchanged.
 

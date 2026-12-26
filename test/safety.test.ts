@@ -104,6 +104,19 @@ test("a failed hook install or reload rolls back the chat, actions, label and ea
   }
 });
 
+test("a failed live replay keeps Pi's native result and restores chat and actions", async (t) => {
+  const { chat, document, editor, mode, load, sessionManager } = createTui();
+  const actions = new Map(editor.actionHandlers);
+  const kept = sessionManager.appendMessage({ role: "user", content: "recent request", timestamp: 1 });
+  sessionManager.appendCompaction("summary", kept, 1000);
+  mode.rebuildChatFromMessages = () => { chat.clear(); throw new Error("render failed"); };
+  t.after(load().shutdown);
+  await mode.handleEvent({ type: "compaction_end", reason: "manual", result: { summary: "summary", tokensBefore: 1000 } });
+  assert.deepEqual(document.children, [chat]);
+  assert.deepEqual(editor.actionHandlers, actions);
+  assert.match(document.render(80).join("\n"), /recent request/);
+});
+
 test("real codemode rows stay compact while the inspector expands the codemode renderer", async (t) => {
   const { mode, document, load, overlays } = createTui();
   const { trace, shutdown } = load();

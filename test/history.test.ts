@@ -18,7 +18,7 @@ function history() {
 }
 
 test("transcript keeps the full active branch across compaction, reload, and tree navigation", async (t) => {
-  const { load, mode, sessionManager, texts, first, kept } = history();
+  const { load, mode, document, sessionManager, texts, first, kept } = history();
   t.after(load().shutdown);
   mode.renderInitialMessages();
   assert.deepEqual(texts(), ["old request", "recent request"]);
@@ -30,14 +30,15 @@ test("transcript keeps the full active branch across compaction, reload, and tre
     type: "compaction_end", reason: "manual", result: { summary: "first summary", tokensBefore: 1000 },
   });
   assert.deepEqual(texts(), ["old request", "recent request", "first summary"]);
+  assert.doesNotMatch(stripTerminalSequences(document.render(100).join("\n")), /earlier messages compacted/i);
   mode.rebuildChatFromMessages();
   assert.deepEqual(texts(), ["old request", "recent request", "first summary"]);
   assert.deepEqual(sessionManager.buildSessionContext(), contextBefore);
   assert.deepEqual(sessionManager.getEntries(), entriesBefore);
   assert.equal(contextBefore.messages.some((message) => message.role === "user" && message.content === "old request"), false);
 
-  const newest = sessionManager.appendMessage({ role: "user", content: "newest request", timestamp: 3 });
-  sessionManager.appendCompaction("second summary", newest, 2000);
+  sessionManager.appendMessage({ role: "user", content: "newest request", timestamp: 3 });
+  sessionManager.appendCompaction("second summary", null, 2000);
   await mode.handleEvent({
     type: "compaction_end", reason: "threshold", result: { summary: "second summary", tokensBefore: 2000 },
   });
@@ -61,8 +62,11 @@ test("a compaction appended at a turn boundary keeps the history once", async (t
   mode.renderInitialMessages();
   const compaction = sessionManager.getEntry(sessionManager.appendCompaction("boundary summary", kept, 1000))!;
   const chained = sessionManager.getEntry(sessionManager.appendCustomMessageEntry("note", "after note", true))!;
-  await mode.handleEvent({ type: "entry_appended", entry: compaction });
-  await mode.handleEvent({ type: "entry_appended", entry: chained });
+  // Pi emits all entries from a boundary in order, without waiting between them.
+  await Promise.all([
+    mode.handleEvent({ type: "entry_appended", entry: compaction }),
+    mode.handleEvent({ type: "entry_appended", entry: chained }),
+  ]);
   assert.deepEqual(texts(), ["old request", "recent request", "boundary summary", "after note"]);
 });
 
@@ -118,8 +122,9 @@ test("Pi notice settings control cache and compaction costs in compact chat", as
   for (const key of ["cacheWarming", "cacheMisses", "compactionCosts"] as const) settingsManager.setNotice(key, true);
   await mode.handleEvent({ type: "entry_appended", entry: warm });
   assert.match(screen(), /Cache warmed/);
-  mode.rebuildChatFromMessages();
+  await mode.handleEvent({ type: "compaction_end", reason: "manual", result: { summary: "summary", tokensBefore: usage.totalTokens, usage } });
   assert.match(screen(), /Cache warmed[\s\S]*Cache miss[\s\S]*Compaction: .*tokens billed/);
+  assert.equal(screen().match(/tokens billed/g)?.length, 1);
 });
 
 test("/reload and /resume attach to the already drawn chat, even on first load", () => {

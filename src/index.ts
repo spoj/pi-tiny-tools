@@ -29,13 +29,6 @@ type Interactive = {
   rebuildChatFromMessages(): void;
 };
 
-const requiredMethods = [
-  "setHiddenThinkingLabel",
-  "addMessageToChat",
-  "renderSessionEntries",
-  "rebuildChatFromMessages",
-] as const;
-
 // Pi doesn't expose the chat. Capture this UI's receiver during one synchronous call,
 // including on /reload when Pi has already drawn the session. Never leave a prototype patched.
 function interactiveMode(ctx: ExtensionContext): Interactive | undefined {
@@ -67,7 +60,8 @@ function canAttach(mode: Interactive): boolean {
     if (target.actionHandlers && typeof target.actionHandlers.get !== "function") return false;
     if (target.onAction && typeof target.onAction !== "function") return false;
   }
-  return typeof mode.hiddenThinkingLabel === "string" && requiredMethods.every((name) => typeof mode[name] === "function");
+  return typeof mode.hiddenThinkingLabel === "string" && typeof mode.setHiddenThinkingLabel === "function" &&
+    typeof mode.rebuildChatFromMessages === "function";
 }
 
 function patchMethod<T extends object, K extends keyof T>(
@@ -76,7 +70,7 @@ function patchMethod<T extends object, K extends keyof T>(
   wrap: (original: T[K]) => T[K],
 ): () => void {
   const original = target[key];
-  if (typeof original !== "function") return () => {};
+  if (typeof original !== "function") throw new Error(`Missing Pi method: ${String(key)}`);
   const hadOwn = Object.hasOwn(target, key);
   const replacement = wrap(original);
   target[key] = replacement;
@@ -261,22 +255,26 @@ export default function tinyTools(pi: ExtensionAPI): void {
       }
     }
 
-    cleanup.push(
-      patchMethod(mode, "renderSessionEntries", (render) => (entries, options) => {
-        const branch = ctx.sessionManager.getBranch();
-        const index = branch.findLastIndex((entry) => entry.type === "compaction");
-        if (index < 0 || entries.some((entry) => entry.id === branch[index]!.id)) {
-          render.call(mode, branch, options);
-        } else if (chatContainer.children.length === 0) {
-          // Live compaction draws retained entries, then appends the summary itself.
-          const retained = new Set(entries.map((entry) => entry.id));
-          render.call(mode, branch.filter((entry, i) => i < index || retained.has(entry.id)), options);
-        } else {
-          // Turn-boundary entries after the summary arrive in a separate batch.
-          render.call(mode, entries, options);
+    let replayQueued = false;
+    cleanup.push(patchMethod(mode, "renderSessionEntries", (render) => (entries, options) => {
+      const branch = ctx.sessionManager.getBranch();
+      const compaction = branch.findLast((entry) => entry.type === "compaction");
+      // The full context projection starts with its newest checkpoint. A partial
+      // replay instead finishes Pi's synchronous redraw before we request a full one.
+      if (!compaction || entries[0]?.id === compaction.id) {
+        replayQueued = false;
+        render.call(mode, branch, options);
+      } else {
+        if (!replayQueued) {
+          replayQueued = true;
+          queueMicrotask(() => {
+            if (replayQueued && chat === chatContainer) updateChat(mode, () => mode.rebuildChatFromMessages());
+            replayQueued = false;
+          });
         }
-      }),
-    );
+        render.call(mode, entries, options);
+      }
+    }));
     cleanup.push(
       patchMethod(mode, "addMessageToChat", (add) => (message, options) => {
         const start = chatContainer.children.length;
@@ -296,19 +294,25 @@ export default function tinyTools(pi: ExtensionAPI): void {
     mode.setHiddenThinkingLabel("");
   }
 
-  pi.on("session_start", (event, ctx) => {
-    if (ctx.mode !== "tui") return;
-    const mode = interactiveMode(ctx);
-    if (!mode) return;
-    // On /reload Pi has already drawn chat. Its rebuild clears the container before rendering.
+  function updateChat(mode: Interactive, update: () => void): void {
     const previous = mode.chatContainer.children.slice();
     try {
-      attach(ctx, mode);
-      if (event.reason !== "startup") mode.rebuildChatFromMessages();
+      update();
     } catch {
       mode.chatContainer.children = previous;
       detach();
     }
+  }
+
+  pi.on("session_start", (event, ctx) => {
+    if (ctx.mode !== "tui") return;
+    const mode = interactiveMode(ctx);
+    if (!mode) return;
+    updateChat(mode, () => {
+      attach(ctx, mode);
+      // On replacement runtimes Pi can already have drawn chat before binding extensions.
+      if (event.reason !== "startup") mode.rebuildChatFromMessages();
+    });
   });
   pi.on("session_shutdown", detach);
 }
